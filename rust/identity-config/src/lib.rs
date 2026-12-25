@@ -116,6 +116,29 @@ pub struct AppsCfg {
     /// The games the network has already when it turns this on ([`FirstApps`]): entered at start, unless their id is taken.
     #[serde(default)]
     pub first_apps: Option<PathBuf>,
+    /// The network's own programs.
+    #[serde(default)]
+    pub programs: Vec<ProgramCfg>,
+}
+
+/// `[[apps.programs]]`: a program of the network's own, such as its launcher. It is no app: it belongs to nobody's account and is on
+/// no list. Whoever signs in to it plays every game with it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramCfg {
+    /// As an app's: no app gets it.
+    pub id: String,
+    pub name: String,
+    /// `app_<id>_<24 hex digits>`, as in every copy of it. Public, like an app's.
+    pub key: String,
+    #[serde(default)]
+    pub description: String,
+    /// The link to its source code.
+    #[serde(default)]
+    pub source: String,
+    /// Its picture, square like an app's.
+    #[serde(default)]
+    pub image: Option<PathBuf>,
 }
 
 /// `[apps] first_apps`: apps of one developer (docs/identity-provider.md, "Apps").
@@ -132,8 +155,7 @@ pub struct FirstApps {
 #[serde(deny_unknown_fields)]
 pub struct FirstApp {
     pub id: String,
-    #[serde(default = "d_app_kind")]
-    pub kind: String,
+
     pub name: String,
     pub description: String,
     pub contact: String,
@@ -194,7 +216,6 @@ impl FirstApps {
     }
 }
 
-fn d_app_kind() -> String { "game".into() }
 fn d_app_form() -> String { "mod".into() }
 fn d_app_servers() -> String { "none".into() }
 
@@ -437,6 +458,7 @@ impl IdentityConfig {
         if let Some(p) = cfg.apps.as_mut() {
             p.site_token_file = resolve(base, &p.site_token_file);
             p.first_apps = p.first_apps.take().map(|f| resolve(base, &f));
+            p.programs.iter_mut().for_each(|own| own.image = own.image.take().map(|f| resolve(base, &f)));
             p.site_url = p.site_url.trim().trim_end_matches('/').to_string();
             if !base_url(&p.site_url) {
                 return Err(ConfigError::Invalid("apps.site_url must be http(s)://host[:port], no path"));
@@ -597,7 +619,9 @@ mod tests {
         assert!(a.unnamed_sign_in);
         let only = load(discord, &format!("{apps}unnamed_for=[\"rooms\", \"https://old.example:8000\"]\nunnamed_sign_in=false\n")).unwrap().apps.unwrap();
         assert!(only.unnamed_for.is_some_and(|l| l.len() == 2) && !only.unnamed_sign_in);
-        assert!(a.site_token_file.is_absolute());
+        assert!(a.site_token_file.is_absolute() && a.programs.is_empty());
+        let own = load(discord, &format!("{apps}[[apps.programs]]\nid=\"dock\"\nname=\"Dock\"\nkey=\"app_dock_0123456789abcdef01234567\"\nimage=\"dock.png\"\n"));
+        assert!(own.unwrap().apps.unwrap().programs[0].image.as_ref().unwrap().is_absolute());
         assert!(load("", apps).is_err(), "without Discord");
         for bad in ["operators=[\"alex\"]", "moderator_role=\"mods\"", "moderator_role=\"1561214669320880777\"", "unnamed_for=[\"play.example.net\"]", "per_developer=0"] {
             assert!(load(discord, &format!("{apps}{bad}\n")).is_err(), "{bad}");

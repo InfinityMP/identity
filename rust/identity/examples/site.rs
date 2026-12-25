@@ -30,6 +30,8 @@ use identity::token::Issuer;
 const SITE_TOKEN: &str = "made-up-token-of-the-site-0123456789";
 const LINK_TOKEN: &str = "made-up-token-of-the-bot-0123456789";
 const MODERATORS: &str = "175928847299110001";
+/// The key of the network's own launcher.
+const HUB: &str = "app_hub_0123456789abcdef01234567";
 /// Accounts made in 2016; the last one has no gamertag yet.
 const PEOPLE: [(&str, &str); 5] =
     [("175928847299117063", "Dev"), ("175928847299117064", "Ann"), ("175928847299117065", "Boss"), ("175928847299117066", "Mod"), ("175928847299117067", "Newcomer")];
@@ -116,6 +118,9 @@ async fn main() {
     (apps.operators, apps.moderator_role) = (vec![PEOPLE[2].0.into()], Some(MODERATORS.into()));
     (apps.testers, apps.per_developer) = (25, 10);
     apps.seal_key = std::env::var("SEAL_KEY").ok();
+    let source = "https://git.example.net/hub".into();
+    let hub = config::ProgramCfg { id: "hub".into(), name: "Hub".into(), key: HUB.into(), description: "Starts every game here.".into(), source, image: None };
+    apps.add_program(&hub).unwrap();
     let accounts = Accounts::new(registry, None, Arc::new(now_ms), Arc::new(NoSeats))
         .with_privacy(Policy::new("Nothing is kept: it all goes when this program ends.", true))
         .with_discord(Some(Arc::new(links)))
@@ -123,7 +128,7 @@ async fn main() {
         .with_apps(Some(Arc::new(apps)));
     let provider = Provider::new(accounts, Issuer::new(&url, "id1", SigningKey::from_bytes(&[7; 32]), 600), "Made-up network");
 
-    println!("Identity Provider on {url}, for the site {site}\nthe site's token: {SITE_TOKEN}\nthe bot's token:  {LINK_TOKEN}");
+    println!("Identity Provider on {url}, for the site {site}\nthe site's token: {SITE_TOKEN}\nthe bot's token:  {LINK_TOKEN}\nits launcher's key: {HUB}");
     for ((id, name), who) in PEOPLE.iter().zip(["", "", ": looks after every app", ": a moderator", ": without a gamertag"]) {
         println!("{id} {name}{who}");
     }

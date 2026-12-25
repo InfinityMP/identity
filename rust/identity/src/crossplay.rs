@@ -623,9 +623,7 @@ impl Registry {
         let facts = facts.into().checked(platform, by.role)?;
         self.apps_tx(|tx| {
             let app = owned(tx, id, by)?;
-            if app.is_launcher() {
-                return Err(no(409, "APP_IS_LAUNCHER", "that belongs to a game's app, not to a launcher"));
-            }
+
             if matches!(&facts, Content::Console(f) if !f.servers.is_empty() && f.servers != id) {
                 return invalid(format!("servers in patch.json names whose servers it plays on: this app's, \"{id}\""));
             }
@@ -1092,7 +1090,7 @@ mod tests {
     /// An app that is public.
     fn public() -> T {
         let t = start();
-        t.r.make_app("starblazer", "game", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
         t.r.change_app("starblazer", &sources(), &t.dev, 10).unwrap();
         t.r.set_app_image("starblazer", &png(256), &t.dev, 10).unwrap();
         t.r.act_on_app("starblazer", AppAct::Approve, "", &t.boss, None, 11).unwrap();
@@ -1235,12 +1233,11 @@ mod tests {
     #[test]
     fn an_app_that_isn_t_public_has_nothing_on_the_list() {
         let t = start();
-        t.r.make_app("starblazer", "game", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
         assert_eq!(code(t.r.set_crossplay("starblazer", SWITCH, true, &t.dev, 10)), "PATCH_NEEDED");
         t.out("0.3.0");
         assert!(t.told().0.is_empty());
-        t.r.make_app("dock", "launcher", &fields("Dock"), &t.dev, 5, 10).unwrap();
-        assert_eq!(code(t.r.add_patch("dock", SWITCH, facts("0.3.0"), &t.dev, 20)), "APP_IS_LAUNCHER");
+
         assert_eq!(code(t.r.add_patch("starblazer", "toaster", facts("0.4.0"), &t.dev, 20)), "PATCH_INVALID");
         // Deleted, it takes its patches with it.
         t.r.act_on_app("starblazer", AppAct::Delete, "", &t.dev, None, 22).unwrap();
@@ -1399,7 +1396,7 @@ mod tests {
         assert_eq!(t.told_on(PC).1[0]["reason"], "The developer of Star Blazer doesn't offer it for the PC at the moment.");
 
         // Another developer with files of the same repository.
-        t.r.make_app("eves", "game", &fields("Eve's"), &t.other, 5, 12).unwrap();
+        t.r.make_app("eves", &fields("Eve's"), &t.other, 5, 12).unwrap();
         t.r.add_patch("eves", PC, build("0.1.0"), &t.other, 20).unwrap();
         let eves = t.r.app("eves").unwrap().unwrap();
         assert_eq!((t.r.released_elsewhere(&eves).unwrap(), t.r.signed_elsewhere(&eves).unwrap()), (vec!["starblazer".to_string()], vec![]));
@@ -1452,7 +1449,7 @@ mod tests {
     #[test]
     fn whoever_withdraws_a_file_reads_which_other_app_has_it() {
         let t = public();
-        t.r.make_app("eves", "game", &fields("Eve's"), &t.other, 5, 12).unwrap();
+        t.r.make_app("eves", &fields("Eve's"), &t.other, 5, 12).unwrap();
         t.r.change_app("eves", &sources(), &t.other, 12).unwrap();
         t.r.set_app_image("eves", &png(256), &t.other, 12).unwrap();
         t.r.act_on_app("eves", AppAct::Approve, "", &t.boss, None, 13).unwrap();
@@ -1490,7 +1487,7 @@ mod tests {
     #[test]
     fn who_was_first_on_the_list_stays_first() {
         let t = public();
-        t.r.make_app("eves", "game", &fields("Eve's"), &t.other, 5, 12).unwrap();
+        t.r.make_app("eves", &fields("Eve's"), &t.other, 5, 12).unwrap();
         t.r.change_app("eves", &sources(), &t.other, 12).unwrap();
         t.r.set_app_image("eves", &png(256), &t.other, 12).unwrap();
         t.r.act_on_app("eves", AppAct::Approve, "", &t.boss, None, 13).unwrap();
@@ -1525,7 +1522,7 @@ mod tests {
     #[test]
     fn a_place_on_the_list_is_the_first_approval_s_whatever_became_of_that_version() {
         let t = public();
-        t.r.make_app("eves", "game", &fields("Eve's"), &t.other, 5, 12).unwrap();
+        t.r.make_app("eves", &fields("Eve's"), &t.other, 5, 12).unwrap();
         t.r.change_app("eves", &sources(), &t.other, 12).unwrap();
         t.r.set_app_image("eves", &png(256), &t.other, 12).unwrap();
         t.r.act_on_app("eves", AppAct::Approve, "", &t.boss, None, 13).unwrap();
@@ -1706,7 +1703,7 @@ mod tests {
     fn a_patch_of_somebody_else_s_is_noticed() {
         let t = public();
         t.out("0.3.0");
-        t.r.make_app("eves", "game", &fields("Eve's"), &t.other, 5, 12).unwrap();
+        t.r.make_app("eves", &fields("Eve's"), &t.other, 5, 12).unwrap();
         t.r.add_patch("eves", SWITCH, facts("0.3.0"), &t.other, 20).unwrap();
         let app = |id: &str| t.r.app(id).unwrap().unwrap();
         assert_eq!(t.r.signed_elsewhere(&app("eves")).unwrap(), ["starblazer"]);

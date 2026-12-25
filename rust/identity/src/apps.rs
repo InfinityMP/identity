@@ -4,7 +4,8 @@
 //! Apps (`[apps]`, docs/identity-provider.md "Apps"): whoever brings a game to this network registers it, and passes that
 //! name a game are signed for registered ones alone.
 //!
-//! An app is a game, a mod or a launcher, and belongs to one account. Its id is the id its passes name. It has two kinds
+//! An app is a game or a mod for one, and belongs to one account. The network's own programs, such as its launcher, are none:
+//! they stand in its settings ([`Program`]). An app's id is the id its passes name. It has two kinds
 //! of keys:
 //!
 //! - an **app key**, `app_<id>_<24 hex digits>`, in every copy of the game. It is public. A sign-in begun with it shows the
@@ -40,7 +41,8 @@ use crate::token::valid_audience;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-pub const KINDS: [&str; 2] = ["game", "launcher"];
+/// The `kind` of the network's own programs; every app's is `game`.
+const PROGRAM: &str = "program";
 /// What a game's app is: a multiplayer mod for a game that is there without it, or a whole recomp that has multiplayer built in.
 pub const FORMS: [&str; 2] = ["mod", "recomp"];
 pub const MAX_AUTHORS: usize = 8;
@@ -145,6 +147,7 @@ pub struct Apps {
     pub per_developer: usize,
     /// What operators approve needs a seal by this key ([`crate::seal`]).
     pub seal_key: Option<String>,
+    programs: Vec<Program>,
     /// The games the network has already ([`crate::first_apps`]) aren't in: until they are, nobody else makes an app, or one of
     /// their ids would be gone.
     pub incomplete: std::sync::atomic::AtomicBool,
@@ -162,6 +165,15 @@ pub struct Apps {
     changes: std::sync::atomic::AtomicU64,
 }
 
+/// A program of the network's own (`[[apps.programs]]`): its launcher, say. Nobody registered it, it is no account's, waits for no
+/// approval and is on no list. It has a key like an app's, and whoever signs in with that plays every game.
+struct Program {
+    key: String,
+    /// As a sign-in shows it.
+    face: App,
+    image: Option<(String, Vec<u8>)>,
+}
+
 /// How old Discord's word on a role may be for something to be done with it, and for a page to go by it.
 pub(crate) const ROLE_MS: u64 = 5 * 60_000;
 pub(crate) const ROLE_SHOWN_MS: u64 = 60 * 60_000;
@@ -176,7 +188,7 @@ impl Apps {
         if token.len() < 32 {
             return Err(format!("{}: the site's token must be at least 32 characters", p.display()));
         }
-        Ok(Self {
+        let mut apps = Self {
             token,
             site: cfg.site_url.clone(),
             operators: cfg.operators.clone(),
@@ -187,7 +199,65 @@ impl Apps {
             testers: cfg.testers,
             per_developer: cfg.per_developer,
             ..Self::default()
-        })
+        };
+        cfg.programs.iter().try_for_each(|p| apps.add_program(p))?;
+        Ok(apps)
+    }
+
+    pub fn add_program(&mut self, p: &config::ProgramCfg) -> Result<(), String> {
+        let wrong = |what: &str| Err(format!("[[apps.programs]] {}: {what}", p.id));
+        let secret = p.key.strip_prefix(&format!("app_{}_", p.id)).unwrap_or_default();
+        match () {
+            _ if !valid_id(&p.id) => return wrong("its id has 3 to 24 small letters and digits"),
+            _ if self.program(&p.id).is_some() => return wrong("there are two"),
+            _ if p.name.trim().is_empty() => return wrong("it needs a name"),
+            _ if secret.len() != 24 || !secret.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) => return wrong("its key is app_<id>_ and 24 hex digits"),
+            _ if link(&p.source, "", MAX_LINK).is_err() => return wrong("its source is a link that starts with https://"),
+            _ => {}
+        }
+        let mut face = App { id: p.id.clone(), name: p.name.clone(), kind: PROGRAM.into(), description: p.description.clone(), game_source: p.source.clone(), ..App::default() };
+        let mut image = None;
+        if let Some(file) = &p.image {
+            let bytes = std::fs::read(file).map_err(|e| format!("[[apps.programs]] {}: reading {}: {e}", p.id, file.display()))?;
+            let (kind, hash) = square(&bytes).map_err(|e| format!("[[apps.programs]] {}: {}", p.id, e.message))?;
+            (face.image, image) = (hash, Some((kind, bytes)));
+        }
+        self.programs.push(Program { key: p.key.clone(), face, image });
+        Ok(())
+    }
+
+    /// The network's own program with this id.
+    pub(crate) fn program(&self, id: &str) -> Option<&App> {
+        self.programs.iter().map(|p| &p.face).find(|p| p.id == id)
+    }
+
+    pub(crate) fn programs(&self) -> impl Iterator<Item = &App> {
+        self.programs.iter().map(|p| &p.face)
+    }
+
+    pub(crate) fn program_image(&self, id: &str) -> Option<(String, Vec<u8>)> {
+        self.programs.iter().find(|p| p.face.id == id)?.image.clone()
+    }
+
+    /// What a player can sign in to: a program of the network's own, or an app.
+    pub(crate) fn find(&self, r: &Registry, id: &str) -> Done<Option<App>> {
+        self.program(id).map_or_else(|| r.app(id), |p| Ok(Some(p.clone())))
+    }
+
+    /// The same, while players may sign in to it.
+    pub(crate) fn open(&self, r: &Registry, id: &str) -> Done<App> {
+        self.program(id).map_or_else(|| r.app_of_id_open(id), |p| Ok(p.clone()))
+    }
+
+    /// The same by its key.
+    pub(crate) fn of_key(&self, r: &Registry, key: &str) -> Done<App> {
+        self.programs.iter().find(|p| p.key == key).map_or_else(|| r.app_of_key(key), |p| Ok(p.face.clone()))
+    }
+
+    /// No app has the id of one of the programs: its players would sign in to the program.
+    pub fn programs_are_free(&self, r: &Registry) -> Result<(), String> {
+        let taken = |p: &&App| r.app(&p.id).map_or(true, |a| a.is_some());
+        self.programs().find(taken).map_or(Ok(()), |p| Err(format!("[[apps.programs]] {}: an app has this id, give the program another", p.id)))
     }
 
     pub fn operates(&self, discord: &str) -> bool {
@@ -285,6 +355,17 @@ fn random_hex(bytes: usize) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// An app's image, if it may be one: its type and its SHA-256.
+fn square(bytes: &[u8]) -> Done<(String, String)> {
+    let wrong = || no(400, "IMAGE_INVALID", format!("an image is a square PNG, JPEG or WebP of {} to {} pixels", IMAGE_SIDE.start(), IMAGE_SIDE.end()));
+    let (kind, w, h) = picture(bytes).ok_or_else(wrong)?;
+    if w != h || !IMAGE_SIDE.contains(&w) || bytes.len() > MAX_IMAGE {
+        return Err(wrong());
+    }
+    let hash = { use sha2::Digest; sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() };
+    Ok((kind.to_string(), hash))
+}
+
 /// A server's public key as it is kept: base64url without padding, from that or from plain base64.
 pub(crate) fn public_key(sent: &str) -> Done<String> {
     let plain: String = sent.trim().trim_end_matches('=').chars().map(|c| if c == '+' { '-' } else if c == '/' { '_' } else { c }).collect();
@@ -369,7 +450,7 @@ pub struct App {
     pub seen_name: String,
     pub seen_description: String,
     pub seen_image: String,
-    /// One of [`FORMS`]; empty for a launcher.
+    /// One of [`FORMS`].
     pub form: String,
     /// The game's number on SteamGridDB, for its cover on the network's site; 0: none given.
     pub steamgriddb: u64,
@@ -448,6 +529,7 @@ impl App {
     /// for it.
     pub fn state(&self) -> &'static str {
         match () {
+            _ if self.is_program() => "public",
             _ if self.hold == "banned" || self.developer_banned => "banned",
             _ if self.hold == "paused" || self.developer.is_none() => "paused",
             _ if self.public.is_some() => "public",
@@ -455,8 +537,9 @@ impl App {
         }
     }
 
-    pub fn is_launcher(&self) -> bool {
-        self.kind == "launcher"
+    /// It is the network's own ([`Program`]).
+    pub(crate) fn is_program(&self) -> bool {
+        self.kind == PROGRAM
     }
 
     /// What players see of it: its name, its description, its picture. Of one that isn't public, what it has.
@@ -528,7 +611,7 @@ impl App {
             _ if self.server_source.is_empty() && (self.servers != "none" || !self.records.is_empty()) => "the link to its server's source code",
             _ if self.description.is_empty() => "a description",
             _ if self.image.is_empty() => "an image",
-            _ if self.steamgriddb == 0 && !self.is_launcher() => "the number of its game on SteamGridDB, for the cover",
+            _ if self.steamgriddb == 0 => "the number of its game on SteamGridDB, for the cover",
             _ => return Ok(()),
         };
         Err(no(409, "APP_NOT_READY", format!("Before {} can be approved, it needs {lacks}.", self.name)))
@@ -556,10 +639,8 @@ impl App {
             let shown = self.shown();
             v["source"] = json!({"game": shown.game_source, "server": shown.server_source});
             v["authors"] = json!(self.authors_told());
-            if !self.is_launcher() {
-                v["form"] = json!(shown.form);
-                v["steamgriddb"] = json!(shown.steamgriddb);
-            }
+            v["form"] = json!(shown.form);
+            v["steamgriddb"] = json!(shown.steamgriddb);
         }
         v
     }
@@ -687,10 +768,7 @@ impl Fields {
         if let Some(a) = &self.authors {
             app.authors = authors(a, &was.authors, role)?;
         }
-        if app.is_launcher() {
-            (app.rooms, app.servers, app.records) = (false, "none".into(), String::new());
-            (app.form, app.steamgriddb) = (String::new(), 0);
-        }
+
         if app.public.is_some() {
             app.ready()?; // it stays what was approved
         }
@@ -962,27 +1040,23 @@ impl Registry {
     }
 
     /// A new app in test, and its first app key.
-    #[allow(clippy::too_many_arguments)]
-    pub fn make_app(&self, id: &str, kind: &str, fields: &Fields, by: &Actor, most: usize, now: u64) -> Done<(App, String)> {
-        self.apps_tx(|tx| Self::make_app_in(tx, id, kind, fields, by, most, now))
+    pub fn make_app(&self, id: &str, fields: &Fields, by: &Actor, most: usize, now: u64) -> Done<(App, String)> {
+        self.apps_tx(|tx| Self::make_app_in(tx, id, fields, by, most, now))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn make_app_in(tx: &Transaction, id: &str, kind: &str, fields: &Fields, by: &Actor, most: usize, now: u64) -> Done<(App, String)> {
+    pub(crate) fn make_app_in(tx: &Transaction, id: &str, fields: &Fields, by: &Actor, most: usize, now: u64) -> Done<(App, String)> {
         if !valid_id(id) {
             return Err(no(400, "APP_ID_INVALID", "an app's id has 3 to 24 small letters and digits"));
         }
         if by.role != Role::Operator && (OUR_IDS.contains(&id) || OURS.iter().any(|w| id.contains(w))) {
             return Err(no(409, "APP_ID_TAKEN", format!("the id {id} is taken")));
         }
-        if !KINDS.contains(&kind) {
-            return Err(no(400, "APP_INVALID", format!("kind is one of {}", KINDS.join(", "))));
-        }
+
         if fields.name.is_none() || fields.contact.is_none() {
             return Err(no(400, "APP_INVALID", "an app needs a name and a contact"));
         }
         let mut app = App {
-            id: id.into(), kind: kind.into(), servers: "none".into(), form: FORMS[0].into(), owner: by.uid.clone(), created: now, changed: now, ..App::default()
+            id: id.into(), kind: "game".into(), servers: "none".into(), form: FORMS[0].into(), owner: by.uid.clone(), created: now, changed: now, ..App::default()
         };
         fields.write(&mut app, by.role)?;
         if banned(tx, &by.uid)?.is_some() {
@@ -1037,12 +1111,7 @@ impl Registry {
     }
 
     pub(crate) fn set_app_image_in(tx: &Transaction, id: &str, bytes: &[u8], by: &Actor, now: u64) -> Done<App> {
-        let wrong = || no(400, "IMAGE_INVALID", format!("an image is a square PNG, JPEG or WebP of {} to {} pixels", IMAGE_SIDE.start(), IMAGE_SIDE.end()));
-        let (kind, w, h) = picture(bytes).ok_or_else(wrong)?;
-        if w != h || !IMAGE_SIDE.contains(&w) || bytes.len() > MAX_IMAGE {
-            return Err(wrong());
-        }
-        let hash: String = { use sha2::Digest; sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() };
+        let (kind, hash) = square(bytes)?;
         let mut app = owned(tx, id, by)?;
         if app.image != hash {
             tx.execute("INSERT INTO app_images (app, hash, type, bytes) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING", params![id, hash, kind, bytes])?;
@@ -1605,16 +1674,16 @@ pub(crate) fn pass_gate(a: &Accounts, p: &Pass) -> Done<()> {
     let r = a.registry();
     // What this network serves its launchers is for no game.
     let network = p.ours || p.aud.eq_ignore_ascii_case(&apps.site);
-    // What they signed in with is an app's too: a launcher's, say, which may be paused.
+    // What they signed in with counts too: an app may be paused.
     let mut launcher = false;
     if let Some(id) = r.app_of_cred(p.name, p.cred) {
-        let of = r.app(&id)?.ok_or_else(unknown)?;
+        let of = apps.find(r, &id)?.ok_or_else(unknown)?;
         of.open_to(r, p.uid)?;
-        launcher = of.is_launcher() && Registry::game_of_cred(p.cred).is_none();
+        launcher = of.is_program() && Registry::game_of_cred(p.cred).is_none();
     }
     if let Some(key) = p.app_key {
-        let of = r.app_of_key(key)?;
-        if !of.is_launcher() && p.game.is_some_and(|g| g != of.id) {
+        let of = apps.of_key(r, key)?;
+        if !of.is_program() && p.game.is_some_and(|g| g != of.id) {
             return Err(unknown());
         }
     }
@@ -1626,7 +1695,7 @@ pub(crate) fn pass_gate(a: &Accounts, p: &Pass) -> Done<()> {
             _ => Ok(()),
         };
     };
-    let app = r.app(game)?.filter(|app| !app.is_launcher()).ok_or_else(unknown)?;
+    let app = r.app(game)?.ok_or_else(unknown)?;
     app.open_to(r, p.uid)?;
     let good = match p.aud.strip_prefix("https://") {
         Some(room) if room.ends_with(ROOM) => app.rooms,
@@ -1653,18 +1722,18 @@ pub(crate) fn tests_only(app: &App) -> Refused {
     no(403, "APP_TEST_ONLY", format!("{} is still being tested. Its developer can give you a test link.", app.title()))
 }
 
-/// A play key that may ask for one that plays `game`: the one its player gave a launcher, while that app is open to them. So a
+/// A play key that may ask for one that plays `game`: the one its player gave the network's launcher. So a
 /// game that a launcher starts never holds the key that plays them all.
 #[allow(clippy::result_large_err)]
 pub(crate) fn launcher_gate(a: &Accounts, name: &str, cred: &str, game: Option<&str>) -> Result<(), Response> {
     let r = a.registry();
-    if !launcher_open(a, name, cred)? {
+    if !launchers(a, name, cred) {
         return Err(crate::http::registry_error(RegistryError::PlayKey));
     }
     let Some(game) = game else { return Err(error(StatusCode::BAD_REQUEST, "GAME_INVALID", "game: the one this key is for")) };
     match r.app(game)? {
-        Some(g) if !g.is_launcher() => Ok(()),
-        _ => Err(unknown().into()),
+        Some(_) => Ok(()),
+        None => Err(unknown().into()),
     }
 }
 
@@ -1673,7 +1742,7 @@ pub(crate) fn launcher_gate(a: &Accounts, name: &str, cred: &str, game: Option<&
 pub(crate) fn testing_gate(a: &Accounts, name: &str, game: Option<&str>) -> Done<()> {
     let r = a.registry();
     let game = game.ok_or_else(|| no(400, "GAME_INVALID", "game: the one this key is for"))?;
-    let app = r.app(game)?.filter(|app| !app.is_launcher()).ok_or_else(unknown)?;
+    let app = r.app(game)?.ok_or_else(unknown)?;
     app.closed()?;
     if r.uid(name).is_some_and(|uid| r.is_tester(&app, &uid)) {
         return Ok(());
@@ -1681,32 +1750,24 @@ pub(crate) fn testing_gate(a: &Accounts, name: &str, game: Option<&str>) -> Done
     Err(no(403, "APP_TEST_ONLY", format!("Only the developer of {} and its testers can sign in with this.", app.title())))
 }
 
-/// Whether `cred` is the key that its player gave a launcher on the site. Refused while that app isn't open to them.
-fn launcher_open(a: &Accounts, name: &str, cred: &str) -> Done<bool> {
-    let r = a.registry();
-    let id = a.apps().and_then(|_| r.app_of_cred(name, cred)).filter(|_| Registry::game_of_cred(cred).is_none());
-    let app = match id {
-        Some(id) => r.app(&id)?.filter(App::is_launcher),
-        None => None,
-    };
-    let (Some(app), Some(uid)) = (app, r.uid(name)) else { return Ok(false) };
-    app.open_to(r, &uid).map(|_| true)
+/// Whether `cred` is the key that its player gave a program of the network's own on the site.
+fn launchers(a: &Accounts, name: &str, cred: &str) -> bool {
+    let Some(apps) = a.apps() else { return false };
+    Registry::game_of_cred(cred).is_none() && a.registry().app_of_cred(name, cred).is_some_and(|id| apps.program(&id).is_some())
 }
 
 /// Whether a sign-in bound to `cred` may end a friendship: the player's own, and that of a launcher they signed in to on the site,
 /// while it may do anything. A game's may not, or any mod could empty somebody's list for good.
 pub(crate) fn ends_friendships(a: &Accounts, name: &str, cred: &str) -> bool {
-    !Registry::plays_only(cred) || launcher_open(a, name, cred).unwrap_or(false)
+    !Registry::plays_only(cred) || launchers(a, name, cred)
 }
 
 /// A key its player gave an app works while that app is not banned.
 #[allow(clippy::result_large_err)]
 pub(crate) fn key_gate(a: &Accounts, name: &str, cred: &str) -> Result<(), Response> {
-    if a.apps().is_none() || !Registry::plays_only(cred) {
-        return Ok(());
-    }
+    let Some(apps) = a.apps().filter(|_| Registry::plays_only(cred)) else { return Ok(()) };
     let Some(id) = a.registry().app_of_cred(name, cred) else { return Ok(()) };
-    match a.registry().app(&id)? {
+    match apps.find(a.registry(), &id)? {
         Some(app) if app.state() == "banned" => app.closed().map_err(Into::into),
         Some(_) => Ok(()),
         None => Err(unknown().into()),
@@ -1772,7 +1833,7 @@ pub(crate) mod tests {
     #[test]
     fn an_app_is_made_with_an_id_that_stays() {
         let t = start();
-        let make = |id: &str, by: &Actor| t.r.make_app(id, "game", &fields("Star Blazer"), by, 2, 10);
+        let make = |id: &str, by: &Actor| t.r.make_app(id, &fields("Star Blazer"), by, 2, 10);
         let (app, key) = make("starblazer", &t.dev).unwrap();
         assert_eq!((app.state(), app.developer.as_deref()), ("test", Some("Dev")));
         assert!(key.starts_with("app_starblazer_") && key.len() == 15 + 24, "{key}");
@@ -1803,7 +1864,7 @@ pub(crate) mod tests {
     #[test]
     fn it_is_approved_once_it_is_whole_and_then_stays_whole() {
         let t = start();
-        t.r.make_app("starblazer", "game", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
         let act = |a: Act, why: &str, by: &Actor, at: u64| t.r.act_on_app("starblazer", a, why, by, None, at);
         assert_eq!(code(act(Act::Ask, "", &t.dev, 11)), "APP_NOT_READY");
         t.r.change_app("starblazer", &sources(), &t.dev, 11).unwrap();
@@ -1839,7 +1900,7 @@ pub(crate) mod tests {
         let t = start();
         let by = |name: &str, link: &str| Author { name: name.into(), link: link.into() };
         let change = |f: Fields, at: u64| t.r.change_app("starblazer", &f, &t.dev, at);
-        t.r.make_app("starblazer", "game", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
         change(Fields { steamgriddb: None, ..sources() }, 11).unwrap();
         t.r.set_app_image("starblazer", &png(256), &t.dev, 11).unwrap();
         let ask = |at: u64| t.r.act_on_app("starblazer", Act::Ask, "", &t.dev, None, at);
@@ -1881,9 +1942,6 @@ pub(crate) mod tests {
         assert_eq!(v["source"]["game"], "https://evil.example/game");
         assert_eq!(code(change(Fields { steamgriddb: Some(0), ..Fields::default() }, 22)), "APP_NOT_READY");
 
-        // A launcher is for no game.
-        let (dock, _) = t.r.make_app("dock", "launcher", &Fields { form: Some("recomp".into()), steamgriddb: Some(5), ..fields("Dock") }, &t.dev, 5, 10).unwrap();
-        assert_eq!((dock.form.as_str(), dock.steamgriddb), ("", 0));
     }
 
     /// A database from before an app had these: what was public stays as an operator saw it.
@@ -1892,7 +1950,7 @@ pub(crate) mod tests {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         let old = APPS.split("        form          TEXT").next().unwrap().trim_end().trim_end_matches(',').to_string() + ") WITHOUT ROWID;";
         c.execute_batch(&old).unwrap();
-        for (id, kind, public) in [("old", "game", "5"), ("test", "game", "NULL"), ("dock", "launcher", "5")] {
+        for (id, kind, public) in [("old", "game", "5"), ("test", "game", "NULL")] {
             c.execute_batch(&format!(
                 "INSERT INTO apps (id, name, kind, description, owner, contact, rooms, servers, game_source, server_source, records, public, created, changed)
                  VALUES ('{id}', '{id}', '{kind}', '', 'u', 'c', 0, 'none', 'https://git.example.net/{id}', '', '', {public}, 1, 1)"
@@ -1903,13 +1961,13 @@ pub(crate) mod tests {
         let seen = |id: &str| c.query_row("SELECT form, seen_more FROM apps WHERE id = ?1", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
         let shown: Shown = serde_json::from_str(&seen("old").1).unwrap();
         assert_eq!((shown.form.as_str(), shown.game_source.as_str(), shown.steamgriddb), ("mod", "https://git.example.net/old", 0));
-        assert_eq!((seen("test").1.as_str(), seen("dock").0.as_str()), ("", ""));
+        assert_eq!(seen("test").1, "");
     }
 
     #[test]
     fn a_secret_key_is_shown_once_and_never_kept() {
         let t = start();
-        t.r.make_app("starblazer", "game", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
         let add = |name: &str, at: &str, key: Option<&str>| t.r.add_app_server("starblazer", name, at, key, &t.dev, 11);
         let (server, secret) = add("Frankfurt", "https://Play.example.net:8000/", None).unwrap();
         let secret = secret.unwrap();
@@ -1935,7 +1993,7 @@ pub(crate) mod tests {
         }
         assert_eq!(code(t.r.add_app_server("starblazer", "x", "https://a.example", None, &t.other, 12)), "APP_NOT_FOUND");
         // Somebody else who names that key in an app of theirs, before or after, is in nobody's way.
-        t.r.make_app("eves", "game", &fields("Eve's"), &t.other, 5, 12).unwrap();
+        t.r.make_app("eves", &fields("Eve's"), &t.other, 5, 12).unwrap();
         t.r.add_app_server("eves", "Mine", "https://oslo.example.net", Some(&plain), &t.other, 12).unwrap();
     }
 
@@ -1946,7 +2004,7 @@ pub(crate) mod tests {
         let at = |s: &str| format!("https://{s}.example.net");
         let records = |s: &str| Fields { records: Some(at(s)), ..Fields::default() };
         for (id, name, by) in [("starblazer", "Star Blazer", &t.dev), ("eves", "Eve's", &t.other)] {
-            t.r.make_app(id, "game", &fields(name), by, 5, 10).unwrap();
+            t.r.make_app(id, &fields(name), by, 5, 10).unwrap();
             t.r.change_app(id, &sources(), by, 10).unwrap();
             t.r.set_app_image(id, &png(256), by, 10).unwrap();
         }
@@ -1962,7 +2020,7 @@ pub(crate) mod tests {
             assert_eq!(code(t.r.add_app_server("eves", "Late", &at(s), None, &t.other, 15)), "ADDRESS_TAKEN", "{s}");
             assert_eq!(code(t.r.change_app("eves", &records(s), &t.other, 15)), "ADDRESS_TAKEN", "{s}");
             let new = Fields { name: Some(format!("Third {s}")), ..records(s) };
-            assert_eq!(code(t.r.make_app("third", "game", &Fields { contact: Some("eve@example.net".into()), ..new }, &t.other, 5, 15)), "ADDRESS_TAKEN", "{s}");
+            assert_eq!(code(t.r.make_app("third", &Fields { contact: Some("eve@example.net".into()), ..new }, &t.other, 5, 15)), "ADDRESS_TAKEN", "{s}");
         }
         approve("eves", 16).unwrap();
         // One that is banned holds nothing, and an operator can enter what they like.
@@ -1976,7 +2034,7 @@ pub(crate) mod tests {
     fn an_approved_app_can_t_become_another_unseen() {
         let t = start();
         let public = |id: &str, name: &str, by: &Actor, at: u64| {
-            t.r.make_app(id, "game", &fields(name), by, 5, at).unwrap();
+            t.r.make_app(id, &fields(name), by, 5, at).unwrap();
             t.r.change_app(id, &sources(), by, at).unwrap();
             t.r.set_app_image(id, &png(256), by, at).unwrap();
             t.r.act_on_app(id, Act::Approve, "", &t.boss, None, at).unwrap()
@@ -1987,7 +2045,7 @@ pub(crate) mod tests {
         for taken in ["Star Blazer", "STAR-BLAZER", "5tar B1azer"] {
             assert_eq!(code(named(taken)), "APP_NAME_TAKEN", "{taken}");
         }
-        assert_eq!(code(t.r.make_app("third", "game", &fields("star blazer"), &t.other, 5, 20)), "APP_NAME_TAKEN");
+        assert_eq!(code(t.r.make_app("third", &fields("star blazer"), &t.other, 5, 20)), "APP_NAME_TAKEN");
         named("Eve's Other Game").unwrap();
         let changed = t.r.set_app_image("eves", &png(512), &t.other, 21).unwrap();
         assert_eq!((changed.name.as_str(), changed.title()), ("Eve's Other Game", "Eve's Game"));
@@ -2011,12 +2069,12 @@ pub(crate) mod tests {
     #[test]
     fn a_developer_changes_so_much_in_a_day() {
         let t = start();
-        t.r.make_app("starblazer", "game", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
         for _ in 1..MAX_CHANGES {
             t.r.new_test_code("starblazer", &t.dev, 11).unwrap();
         }
         assert_eq!(code(t.r.new_test_code("starblazer", &t.dev, 12)), "TOO_MANY_CHANGES");
-        assert_eq!(code(t.r.make_app("another", "game", &fields("Another"), &t.dev, 5, 12)), "TOO_MANY_CHANGES");
+        assert_eq!(code(t.r.make_app("another", &fields("Another"), &t.dev, 5, 12)), "TOO_MANY_CHANGES");
         t.r.act_on_app("starblazer", Act::Pause, "It asks for PINs.", &t.moderator, None, 12).unwrap();
         t.r.new_test_code("starblazer", &t.dev, 11 + 86_400).unwrap();
     }
@@ -2024,7 +2082,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pause_is_lifted_by_whoever_made_it_or_by_an_appeal() {
         let t = start();
-        t.r.make_app("starblazer", "game", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
         let act = |a: Act, why: &str, by: &Actor, at: u64| t.r.act_on_app("starblazer", a, why, by, None, at);
         // The developer's own pause; a moderator's takes its place, and then the developer can't end it.
         act(Act::Pause, "", &t.dev, 20).unwrap();
@@ -2063,10 +2121,10 @@ pub(crate) mod tests {
     #[test]
     fn a_banned_developer_has_no_apps_and_makes_none() {
         let t = start();
-        t.r.make_app("starblazer", "game", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
         t.r.ban_developer(&t.dev.uid, "Sells seats.", &t.boss, 20).unwrap();
         assert_eq!(t.r.app("starblazer").unwrap().unwrap().state(), "banned");
-        assert_eq!(code(t.r.make_app("another", "game", &fields("Another"), &t.dev, 5, 21)), "DEVELOPER_BANNED");
+        assert_eq!(code(t.r.make_app("another", &fields("Another"), &t.dev, 5, 21)), "DEVELOPER_BANNED");
         t.r.appeal("", "Nobody ever paid for a seat, and here is why.", &t.dev, 22).unwrap();
         t.r.decide(t.r.appeals(None).unwrap()[0].id, true, "So it is.", &t.moderator, 23).unwrap();
         assert_eq!(t.r.app("starblazer").unwrap().unwrap().state(), "test");
@@ -2081,7 +2139,7 @@ pub(crate) mod tests {
     #[test]
     fn a_ban_goes_where_the_developer_goes() {
         let t = start();
-        t.r.make_app("starblazer", "game", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
         // They delete their account before the ban, which then comes by the app.
         t.r.delete_discord(&t.dev.discord, "Dev", 20).unwrap();
         let owner = t.r.developer_of("starblazer").unwrap().unwrap();
@@ -2095,7 +2153,7 @@ pub(crate) mod tests {
         t.r.register_discord("Newcomer", &t.dev.discord, 60).unwrap();
         let new = Actor { uid: t.r.uid("Newcomer").unwrap(), ..t.dev.clone() };
         assert_ne!(new.uid, t.dev.uid);
-        assert_eq!(code(t.r.make_app("another", "game", &fields("Another"), &new, 5, 61)), "DEVELOPER_BANNED");
+        assert_eq!(code(t.r.make_app("another", &fields("Another"), &new, 5, 61)), "DEVELOPER_BANNED");
         assert_eq!(t.r.developer_ban(&new.uid).unwrap().unwrap().1, "Sells seats.");
         assert_eq!(code(t.r.ban_developer(&new.uid, "Again.", &t.boss, 62)), "DEVELOPER_BANNED");
         assert_eq!(t.r.banned_developers().unwrap()[0].developer.as_deref(), Some("Newcomer"));
@@ -2107,7 +2165,7 @@ pub(crate) mod tests {
         assert_eq!(t.r.banned_developers().unwrap().len(), 1);
         assert_eq!(t.r.appeals(None).unwrap().len(), 1);
         assert!(t.r.appeals(Some(&new.uid)).unwrap()[0].lifted);
-        t.r.make_app("another", "game", &fields("Another"), &new, 5, 65).unwrap();
+        t.r.make_app("another", &fields("Another"), &new, 5, 65).unwrap();
     }
 
     #[test]

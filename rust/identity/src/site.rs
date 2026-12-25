@@ -7,7 +7,8 @@
 //!
 //! - `GET /identity/v1/apps`: `{"apps": [{"id", "kind", "state", "rooms", "servers", "serverKeys", ...}]}`: what a directory
 //!   of servers and a launcher go by. One in test, or one that never was public, has neither name nor picture there.
-//! - `GET /identity/v1/apps/<id>/image`: an approved app's picture; the site's token opens the others' too.
+//! - `GET /identity/v1/apps/<id>/image`: an approved app's picture, or that of a program of the network's own; the site's token opens
+//!   the others' too.
 //!
 //! The site's, under `/identity/v1/site`, with its own token (`[apps] site_token_file`) and `discordId`, whoever is signed in
 //! there. The site says who asks; what they may do is decided here: an app is its developer's, operators are those in the
@@ -191,13 +192,18 @@ async fn image(State(a): State<Accounts>, ConnectInfo(peer): ConnectInfo<std::ne
         a.limiter().lock().unwrap().take(&format!("image:{}", client_ip(peer, &h)), limits::READS_PER_IP, a.now()).map_err(too_many)?;
     }
     let none = || error(StatusCode::NOT_FOUND, "IMAGE_NOT_FOUND", "no such picture");
-    let app = a.registry().app(&id)?.ok_or_else(none)?;
-    let open = app.public.is_some() && app.state() != "banned";
-    if !open && !site {
-        return Err(none());
-    }
-    let hash = if site && q.now.is_some() { app.image.as_str() } else { app.face()[2] };
-    let (kind, bytes) = a.registry().app_image(&id, hash).ok_or_else(none)?;
+    let (open, (kind, bytes)) = match apps_of(&a).program_image(&id) {
+        Some(own) => (true, own),
+        None => {
+            let app = a.registry().app(&id)?.ok_or_else(none)?;
+            let open = app.public.is_some() && app.state() != "banned";
+            if !open && !site {
+                return Err(none());
+            }
+            let hash = if site && q.now.is_some() { app.image.as_str() } else { app.face()[2] };
+            (open, a.registry().app_image(&id, hash).ok_or_else(none)?)
+        }
+    };
     let headers = [
         (header::CONTENT_TYPE, kind.as_str()),
         (header::CACHE_CONTROL, if open && q.now.is_none() { "public, max-age=3600" } else { "no-store" }),
@@ -282,7 +288,7 @@ fn told_no(no: Option<(&'static str, String)>) -> Value {
     json!(no.map(|(code, message)| json!({"code": code, "message": message})))
 }
 
-/// An app's sign-in, for its player to read: `{"app": {"id", "name", "kind", "description", "image", "developer", "state",
+/// An app's sign-in, or that to a program of the network's own (`kind` `program`, with no developer), for its player to read: `{"app": {"id", "name", "kind", "description", "image", "developer", "state",
 /// "source"}, "device", "shownCode", "near", "player", "suggested", "refused": {"code", "message"}, "privacy": {"version",
 /// "accepted"}, "agreement": {"agreed", "intro", "rules", "url", "statements"}}`. `player`: null for one with no gamertag yet,
 /// who then picks one there, `suggested` for a start. `near`: it was begun from the address they are at (`ip`); one that
@@ -292,7 +298,7 @@ async fn asked(State(a): State<Accounts>, h: HeaderMap, Query(q): Query<AskedQue
     from_site(&a, &h, &q.discord_id)?;
     let o = a.oauth().ok_or_else(over)?;
     let asking = o.asking(&q.code, false, a.now()).ok_or_else(over)?;
-    let app = a.registry().app(&asking.app)?.ok_or_else(over)?;
+    let app = apps_of(&a).find(a.registry(), &asking.app)?.ok_or_else(over)?;
     let player = a.registry().name_of_discord(&q.discord_id);
     let [name, description, image] = app.face();
     let mut v = terms(&a, o, player.as_deref(), &q.discord_id, &q.username);
@@ -346,7 +352,7 @@ async fn answered(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<Answere
     let now = a.now();
     let asking = o.asking(&b.code, true, now).ok_or_else(over)?;
     let end = |code: &'static str, message: String| o.settle(&asking, Stage::Failed { code, message, gamertag: None }, now);
-    let app = match a.registry().app_of_id_open(&asking.app) {
+    let app = match apps_of(&a).open(a.registry(), &asking.app) {
         Ok(app) => app,
         Err(no) => {
             end(no.code, no.message.clone());
@@ -380,7 +386,7 @@ async fn answered(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<Answere
 
 async fn let_in(a: &Accounts, o: &OAuth, app: &App, asking: &Asking, b: &Yes, now: u64) -> Result<(String, Stage), Response> {
     let (name, pin) = welcome(a, o, b, now).await?; // a new one's PIN: the site gives another to whoever wants one
-    let game = (!app.is_launcher()).then_some(app.id.as_str());
+    let game = (!app.is_program()).then_some(app.id.as_str());
     let (_, play_key) = a.registry().add_app_key(&name, &app.id, game, &asking.device, now / 1000).map_err(registry_error)?;
     let avatar_url = a.registry().face_of(&name).and_then(|f| a.picture_url(&f)).unwrap_or_default();
     Ok((name.clone(), Stage::Plays { name, play_key, avatar_url, created: pin.is_some() }))
@@ -495,7 +501,7 @@ async fn connected(State(a): State<Accounts>, h: HeaderMap, Query(q): Query<WhoQ
     let keys = r.play_keys(&name);
     for k in keys.iter().filter(|k| k.parent.is_none()) {
         if let Some(id) = &k.app {
-            let title = r.app(id)?.map_or_else(|| id.clone(), |a| a.title().to_string());
+            let title = apps_of(&a).find(r, id)?.map_or_else(|| id.clone(), |a| a.title().to_string());
             let seen = keys.iter().filter(|c| c.parent.as_ref() == Some(&k.id)).map(|c| c.last_seen).fold(k.last_seen, u64::max);
             list.push(json!({"key": k.id, "app": id, "name": title, "device": k.label, "created": k.created, "lastSeen": seen}));
         }
@@ -564,12 +570,15 @@ struct MakeBody {
     #[serde(default)]
     access_token: Option<String>,
     id: String,
-    kind: String,
     fields: Fields,
 }
 
-/// The games the operator named are the network's: nobody else takes the id or the name of one.
+/// The games the operator named are the network's: nobody else takes the id or the name of one. The id of a program of its own is
+/// no app's, whoever asks.
 fn ours(a: &Accounts, by: &Actor, id: &str, name: Option<&str>) -> Result<(), Response> {
+    if apps_of(a).program(id).is_some() {
+        return Err(error(StatusCode::CONFLICT, "APP_ID_TAKEN", format!("the id {id} is taken")));
+    }
     if by.role == Role::Operator {
         return Ok(());
     }
@@ -580,8 +589,9 @@ fn ours(a: &Accounts, by: &Actor, id: &str, name: Option<&str>) -> Result<(), Re
         return Err(error(StatusCode::CONFLICT, "APP_ID_TAKEN", format!("the id {id} is taken")));
     }
     let name = name.map(alike);
-    match a.games().values().find(|n| name.as_deref() == Some(alike(n).as_str())) {
-        Some(n) => Err(error(StatusCode::CONFLICT, "APP_NAME_TAKEN", format!("there is a game called {n} already"))),
+    let programs = apps_of(a).programs().map(|p| &p.name);
+    match a.games().values().chain(programs).find(|n| name.as_deref() == Some(alike(n).as_str())) {
+        Some(n) => Err(error(StatusCode::CONFLICT, "APP_NAME_TAKEN", format!("there is something called {n} already"))),
         None => Ok(()),
     }
 }
@@ -591,7 +601,7 @@ async fn make(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<MakeBody>) 
     let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
     player(&a, &b.discord_id)?; // an operator has one too: an app is somebody's
     ours(&a, &by, &b.id, b.fields.name.as_deref())?;
-    let (app, key) = a.registry().make_app(&b.id, &b.kind, &b.fields, &by, apps_of(&a).per_developer, a.now() / 1000)?;
+    let (app, key) = a.registry().make_app(&b.id, &b.fields, &by, apps_of(&a).per_developer, a.now() / 1000)?;
     apps_of(&a).changed();
     eprintln!("identity: app {} made by {}", app.id, app.developer.as_deref().unwrap_or("?"));
     Ok((StatusCode::CREATED, no_store(json!({"app": shown(&app), "appKey": key}))).into_response())

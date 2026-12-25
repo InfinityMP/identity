@@ -86,6 +86,13 @@ starblazermp = "starblazer"
                                                                # this key too, which is on no server: `identity-server seal new-key`
                                                                # shows it (the docs, "The seal")
 # first_apps = "first-apps.toml"                               # the games you have already, entered at start (the docs show one)
+# [[apps.programs]]                                            # your own launcher, or your app for a console: it plays every
+# id = "examplelauncher"                                       # game, and is no developer's app (one table for each)
+# name = "Example Launcher"
+# key = "app_examplelauncher_0123456789abcdef01234567"         # app_<id>_ and 24 hex digits; public, built into the program
+# description = "Starts your games and signs you in."
+# source = "https://git.example.net/launcher"
+# image = "launcher.png"                                       # square, 128 to 1024 pixels
 
 [privacy]
 # The policy served at GET /privacy (Markdown); its SHA-256 is the version players accept.

@@ -8,7 +8,7 @@ It knows no game and no game's protocol. Games and servers reach it over plain H
 
 - **Players** sign in with Discord, or with a gamertag and PIN. A game never sees either: it gets a key that plays that one game.
 - **Game servers** never see a PIN. They get a pass, signed for that one server, and check it without asking anybody.
-- **Developers** make an app for their game or launcher, with keys for their servers. Operators approve it, and what it brings to
+- **Developers** make an app for their game, with keys for their servers. Operators approve it, and what it brings to
   players, and sign what they approved with a key that is on no server.
 
 [`docs/identity-provider.md`](docs/identity-provider.md) has all of it.

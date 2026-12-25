@@ -52,6 +52,9 @@ pub async fn serve(cfg: &config::IdentityConfig) -> Result<(), Box<dyn std::erro
         .with_discord(discord)
         .with_oauth(oauth)
         .with_apps(apps);
+    if let Some(apps) = accounts.apps() {
+        apps.programs_are_free(accounts.registry())?;
+    }
     if let (Some(file), Some(apps)) = (cfg.apps.as_ref().and_then(|a| a.first_apps.as_ref()), accounts.apps()) {
         crate::first_apps::at_start(accounts.registry(), apps, file, accounts.now() / 1000);
     }

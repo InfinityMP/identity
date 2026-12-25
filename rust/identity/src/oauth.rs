@@ -685,7 +685,7 @@ async fn begin(State(a): State<Accounts>, ConnectInfo(peer): ConnectInfo<SocketA
         Some(_) => return error(StatusCode::BAD_REQUEST, "BAD_MODE", "mode is \"link\" or none"),
     };
     let app = match (a.apps(), b.app_key.as_deref().map(str::trim).filter(|k| !k.is_empty())) {
-        (Some(_), Some(key)) if link.is_none() => match a.registry().app_of_key(key) {
+        (Some(apps), Some(key)) if link.is_none() => match apps.of_key(a.registry(), key) {
             Ok(app) => Some(app),
             Err(r) => return r.into(),
         },

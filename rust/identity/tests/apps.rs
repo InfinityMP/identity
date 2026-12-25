@@ -29,6 +29,8 @@ const SITE: &str = "https://play.example.net";
 const SITE_TOKEN: &str = "a-long-random-token-for-the-site-0123456789";
 const STATS_TOKEN: &str = "a-long-random-token-for-the-stats-0123456789";
 const NOW_MS: u64 = 1_800_000_000_000;
+/// The network's own launcher.
+const DOCK: &str = "app_dock_0123456789abcdef01234567";
 const MODERATORS: &str = "1561214669320880777";
 const OURS: &str = "https://eu.starblazer.example:8000";
 /// Discord accounts made in 2016.
@@ -108,6 +110,8 @@ fn apps() -> Apps {
     (a.token, a.site) = (SITE_TOKEN.into(), SITE.into());
     (a.operators, a.moderator_role) = (vec![BOSS.into()], Some(MODERATORS.into()));
     (a.testers, a.per_developer) = (1, 3);
+    let source = "https://git.example.net/dock".into();
+    a.add_program(&config::ProgramCfg { id: "dock".into(), name: "Dock".into(), key: DOCK.into(), source, ..Default::default() }).unwrap();
     a
 }
 
@@ -177,7 +181,7 @@ impl Idp {
     async fn star_blazer(&self) -> String {
         let fields = json!({"name": "Star Blazer", "contact": "dev@example.net", "description": "Ships.", "rooms": true, "servers": "listed",
             "gameSource": "https://git.example.net/game", "serverSource": "https://git.example.net/server", "steamgriddb": 1234});
-        let made = self.site(DEV, "apps", json!({"id": "starblazer", "kind": "game", "fields": fields})).await.ok();
+        let made = self.site(DEV, "apps", json!({"id": "starblazer", "fields": fields})).await.ok();
         assert_eq!((made["app"]["state"].as_str(), made["app"]["developer"].as_str()), (Some("test"), Some("Dev")));
         let server = self.site(DEV, "apps/starblazer/servers", json!({"name": "Europe", "address": OURS})).await.ok();
         assert!(server["secretKey"].as_str().unwrap().starts_with("secret_starblazer_"));
@@ -220,11 +224,9 @@ impl Idp {
         self.site(who, "authorize", json!({"code": code, "allow": true})).await.ok();
         self.poll(&poll).await["playKey"].as_str().unwrap().to_string()
     }
-    /// A launcher of Dev's, and Dev signed in to it: its key.
+    /// Dev signed in to the network's launcher: its key.
     async fn dock(&self) -> String {
-        let fields = json!({"name": "Dock", "contact": "https://dock.example"});
-        let v = self.site(DEV, "apps", json!({"id": "dock", "kind": "launcher", "fields": fields})).await.ok();
-        let v = self.post("discord/oauth/begin", "", json!({"device": "Handheld", "appKey": v["appKey"]})).await.ok();
+        let v = self.post("discord/oauth/begin", "", json!({"device": "Handheld", "appKey": DOCK})).await.ok();
         self.site(DEV, "authorize", json!({"code": v["code"], "allow": true})).await.ok();
         self.poll(v["pollToken"].as_str().unwrap()).await["playKey"].as_str().unwrap().to_string()
     }
@@ -458,7 +460,7 @@ async fn the_site_s_token_alone_gives_no_power() {
     let t = idp(Some(apps()), &[]);
     t.star_blazer().await;
     for token in ["", "a-long-random-token-for-the-site-0123456780", "a-long-random-link-token-for-the-bot-0123456789"] {
-        assert_eq!(t.post("site/apps", token, json!({"discordId": DEV, "id": "x", "kind": "game", "fields": {}})).await.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(t.post("site/apps", token, json!({"discordId": DEV, "id": "x", "fields": {}})).await.status, StatusCode::UNAUTHORIZED);
         assert_eq!(t.get(&format!("site/apps?discordId={DEV}"), token).await.status, StatusCode::UNAUTHORIZED);
     }
     // Without a Discord sign-in of that very person, the site acts as nobody: not as an operator or a moderator, not as an
@@ -469,7 +471,7 @@ async fn the_site_s_token_alone_gives_no_power() {
     for proof in [Value::Null, json!(""), json!("made-up"), json!(format!("access-{PLAYER}"))] {
         for (who, path, body) in [
             (DEV, "authorize", json!({"code": code, "allow": true})),
-            (DEV, "apps", json!({"id": "mine", "kind": "game", "fields": fields})),
+            (DEV, "apps", json!({"id": "mine", "fields": fields})),
             (DEV, "apps/starblazer", json!({"fields": {"servers": "anyone"}})),
             (DEV, "apps/starblazer/keys", json!({})),
             (DEV, "apps/starblazer/keys/end", json!({"key": key})),
@@ -498,7 +500,7 @@ async fn the_site_s_token_alone_gives_no_power() {
     assert_eq!(t.act(DEV, "operator", "approve", "").await.code(), "NOT_YOURS_TO_DO");
     assert_eq!(t.site_get(DEV, "review").await.code(), "NOT_YOURS_TO_DO");
     assert_eq!(t.site_get("175928847299117077", "apps").await.ok()["player"], Value::Null);
-    assert_eq!(t.site("175928847299117077", "apps", json!({"id": "abc", "kind": "game", "fields": {}})).await.code(), "NO_GAMERTAG");
+    assert_eq!(t.site("175928847299117077", "apps", json!({"id": "abc", "fields": {}})).await.code(), "NO_GAMERTAG");
 }
 
 #[tokio::test]
@@ -536,7 +538,7 @@ async fn anyone_s_server_is_not_another_game_s() {
     let (server, records) = ("https://eu.moonracer.example", "https://records.moonracer.example");
     let fields = json!({"name": "Moon Racer", "contact": "dev@example.net", "description": "Karts.", "servers": "anyone", "records": records,
         "gameSource": "https://git.example.net/moon", "serverSource": "https://git.example.net/moon-server", "steamgriddb": 1234});
-    t.site(DEV, "apps", json!({"id": "moonracer", "kind": "game", "fields": fields})).await.ok();
+    t.site(DEV, "apps", json!({"id": "moonracer", "fields": fields})).await.ok();
     let added = t.site(DEV, "apps/moonracer/servers", json!({"name": "Europe", "address": server})).await.ok();
     // Until it is public, naming an address takes it from nobody.
     assert_eq!(t.pass(&here, server, Some("starblazer")).await, "ok");
@@ -574,7 +576,7 @@ async fn a_ban_that_ends_takes_no_address_back() {
     act("ban").await.ok();
     let fields = json!({"name": "Moon Racer", "contact": "ana@example.net", "description": "Karts.", "servers": "listed",
         "gameSource": "https://git.example.net/moon", "serverSource": "https://git.example.net/moon-server", "steamgriddb": 1234});
-    t.site(PLAYER, "apps", json!({"id": "moonracer", "kind": "game", "fields": fields})).await.ok();
+    t.site(PLAYER, "apps", json!({"id": "moonracer", "fields": fields})).await.ok();
     let added = t.site(PLAYER, "apps/moonracer/servers", json!({"name": "Europe", "address": OURS})).await.ok();
     t.publish_app(PLAYER, "moonracer").await;
     assert_eq!(play().await, "APP_BANNED");
@@ -621,17 +623,11 @@ async fn a_launcher_plays_every_game_that_is_registered() {
     let t = idp(Some(apps()), &[]);
     t.star_blazer().await;
     t.publish().await;
-    let fields = json!({"name": "Dock", "contact": "https://dock.example", "servers": "anyone", "rooms": true});
-    let v = t.site(DEV, "apps", json!({"id": "dock", "kind": "launcher", "fields": fields})).await.ok();
-    assert_eq!((v["app"]["servers"].as_str(), v["app"]["rooms"].as_bool()), (Some("none"), Some(false)), "it has nothing to play on");
-    let v = t.post("discord/oauth/begin", "", json!({"appKey": v["appKey"]})).await.ok();
-    t.site(DEV, "authorize", json!({"code": v["code"], "allow": true})).await.ok();
-    let key = t.poll(v["pollToken"].as_str().unwrap()).await["playKey"].as_str().unwrap().to_string();
-    let here = t.here("Dev", &key).await;
+    let here = t.here("Dev", &t.dock().await).await;
     assert_eq!(t.pass(&here, OURS, Some("starblazer")).await, "ok");
     assert_eq!(t.pass(&here, OURS, Some("dock")).await, "APP_UNKNOWN", "a launcher is no game");
     assert_eq!(t.pass(&here, OURS, Some("nobodys")).await, "APP_UNKNOWN");
-    let body = json!({"aud": OURS, "game": "starblazer", "appKey": v["appKey"]});
+    let body = json!({"aud": OURS, "game": "starblazer", "appKey": DOCK});
     assert_eq!(t.post("tokens", &here, body).await.status, StatusCode::OK, "asked for by the launcher itself");
     // Its passes say so, wherever they are for; the player's own launcher's don't.
     let verifier = Issuer::new(ISS, "id1", SigningKey::from_bytes(&[7; 32]), 600).verifier();
@@ -639,9 +635,60 @@ async fn a_launcher_plays_every_game_that_is_registered() {
     assert_eq!(app_of(t.post("tokens", &here, json!({"aud": ISS})).await.ok()).as_deref(), Some("dock"));
     let device = t.registry.add_device("Dev", "PC", NOW_MS / 1000).unwrap();
     assert_eq!(app_of(t.post("tokens", &t.here("Dev", &device).await, json!({"aud": ISS})).await.ok()), None);
-    // Paused, it plays nothing any more, whoever signed in to it.
-    t.site(MODERATOR, "apps/dock/act", json!({"as": "moderator", "what": "pause", "reason": "It keeps passwords."})).await.ok();
-    assert_eq!(t.pass(&here, OURS, Some("starblazer")).await, "APP_PAUSED");
+    // Out of the settings, it plays nothing any more, whoever signed in to it.
+    let (_, gone) = t.registry.add_app_key("Dev", "olddock", None, "", NOW_MS / 1000).unwrap();
+    assert_eq!(t.post("presence", "", json!({"name": "Dev", "pin": gone})).await.code(), "APP_UNKNOWN");
+}
+
+/// The network's launcher is no app: nobody has it, it is on no list, and nobody makes one with its id or its name.
+#[tokio::test]
+async fn the_networks_own_programs_are_no_apps() {
+    let t = idp(Some(apps()), &[]);
+    t.star_blazer().await;
+    t.publish().await;
+    let v = t.post("discord/oauth/begin", "", json!({"appKey": DOCK})).await.ok();
+    assert_eq!(v["app"], json!({"id": "dock", "name": "Dock"}));
+    let asked = t.site_get(PLAYER, &format!("authorize?code={}&ip=127.0.0.1", v["code"].as_str().unwrap())).await.ok();
+    let own = &asked["app"];
+    assert_eq!((own["kind"].as_str(), own["state"].as_str(), own["source"].as_str()), (Some("program"), Some("public"), Some("https://git.example.net/dock")));
+    assert!(own["developer"].is_null() && own["verified"] == false && asked["refused"].is_null(), "{asked}");
+
+    let ids = |v: Value| v["apps"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(t.get("apps", "").await.ok()), ["starblazer"]);
+    for who in [DEV, BOSS] {
+        assert_eq!(t.site_get(who, "apps/dock").await.code(), "APP_NOT_FOUND");
+        assert_eq!(t.site(who, "apps/dock/keys", json!({})).await.code(), "APP_NOT_FOUND");
+        let make = async |id: &str, name: &str| t.site(who, "apps", json!({"id": id, "fields": {"name": name, "contact": "dev@example.net"}})).await.code();
+        assert_eq!(make("dock", "Pier").await, "APP_ID_TAKEN");
+        if who == DEV {
+            assert_eq!(make("pier", "D0ck").await, "APP_NAME_TAKEN");
+        }
+    }
+    assert_eq!(t.get("apps/dock/image", "").await.code(), "IMAGE_NOT_FOUND", "it has none here");
+
+    // Its settings are checked at start, and that no app has its id.
+    assert!(apps().programs_are_free(&t.registry).is_ok());
+    let mut late = apps();
+    late.add_program(&config::ProgramCfg { id: "starblazer".into(), name: "Hub".into(), key: "app_starblazer_0123456789abcdef01234567".into(), ..Default::default() }).unwrap();
+    assert!(late.programs_are_free(&t.registry).unwrap_err().contains("an app has this id"));
+    let good = config::ProgramCfg { id: "hub".into(), name: "Hub".into(), key: "app_hub_0123456789abcdef01234567".into(), ..Default::default() };
+    let with = |f: &dyn Fn(&mut config::ProgramCfg)| {
+        let mut p = good.clone();
+        f(&mut p);
+        apps().add_program(&p)
+    };
+    assert!(with(&|_| ()).is_ok());
+    let picture = std::env::temp_dir().join(format!("identity-program-{}.png", std::process::id()));
+    std::fs::write(&picture, png(256)).unwrap();
+    assert!(with(&|p| p.image = Some(picture.clone())).is_ok());
+    std::fs::write(&picture, png(64)).unwrap();
+    assert!(with(&|p| p.image = Some(picture.clone())).unwrap_err().contains("square"));
+    std::fs::remove_file(&picture).unwrap();
+    for bad in [&|p: &mut config::ProgramCfg| p.id = "dock".into(), &|p| p.key = DOCK.into(), &|p| p.key.push('0'), &|p| p.name.clear(), &|p| p.source = "http://x".into(), &|p| p.image = Some("none.png".into())]
+        as [&dyn Fn(&mut config::ProgramCfg); 6]
+    {
+        assert!(with(bad).unwrap_err().starts_with("[[apps.programs]]"));
+    }
 }
 
 /// A launcher gives each game a key that plays that game alone, so none holds the one that plays them all.
@@ -707,15 +754,7 @@ async fn a_launcher_gives_each_game_a_key_of_its_own() {
     let second = ask(&here, json!("starblazer")).await.json()["key"].as_str().unwrap().to_string();
     let game = t.here("Dev", &second).await;
     assert_eq!(t.pass(&game, OURS, None).await, "ok");
-    // Paused, the launcher gets no more of them, and those it got play nothing.
-    t.site(MODERATOR, "apps/dock/act", json!({"as": "moderator", "what": "pause", "reason": "It keeps passwords."})).await.ok();
-    assert_eq!(ask(&here, json!("starblazer")).await.code(), "APP_PAUSED");
-    assert_eq!(t.pass(&game, OURS, None).await, "APP_PAUSED");
-    // Nor does it remove a friend any more, who came back in the meantime.
-    t.registry.request_friend("Dev", "Ana", NOW_MS / 1000).unwrap();
-    t.registry.accept_friend("Ana", "Dev", NOW_MS / 1000).unwrap();
-    assert_eq!(remove(&here).await.code(), "KEY_LIMITED");
-    assert_eq!(t.post("presence", "", json!({"name": "Dev", "pin": dock})).await.ok()["keepsFriends"], true);
+
     t.site(DEV, "connected/end", json!({"key": own})).await;
     assert_eq!(t.post("presence", "", json!({"name": "Dev", "pin": second})).await.code(), "PIN_WRONG");
     assert_eq!(t.site_get(DEV, "connected").await.ok()["apps"].as_array().unwrap().len(), 1, "the game's own stays");
@@ -726,11 +765,9 @@ async fn a_launcher_gives_each_game_a_key_of_its_own() {
 async fn a_key_for_testing_is_for_those_who_test_that_app() {
     let t = idp(Some(apps()), &[]);
     t.star_blazer().await;
-    let fields = json!({"name": "Dock", "contact": "https://dock.example", "description": "Starts games.", "gameSource": "https://git.example.net/dock"});
-    let dock = t.site(DEV, "apps",json!({"id": "dock", "kind": "launcher", "fields": fields})).await.ok()["appKey"].as_str().unwrap().to_string();
-    t.publish_app(DEV, "dock").await;
+
     let signed_in = async |name: &str, who: &str| {
-        let v = t.post("discord/oauth/begin", "", json!({"appKey": dock})).await.ok();
+        let v = t.post("discord/oauth/begin", "", json!({"appKey": DOCK})).await.ok();
         t.site(who, "authorize", json!({"code": v["code"], "allow": true})).await.ok();
         t.here(name, t.poll(v["pollToken"].as_str().unwrap()).await["playKey"].as_str().unwrap()).await
     };
@@ -789,7 +826,7 @@ async fn a_gamertag_without_an_app() {
 async fn the_network_s_own_games_are_nobody_s_to_take() {
     let t = idp(Some(apps()), &[]);
     let fields = |name: &str| json!({"name": name, "contact": "dev@example.net"});
-    let make = |who: &'static str, id: &str, name: &str| t.site(who, "apps", json!({"id": id, "kind": "game", "fields": fields(name)}));
+    let make = |who: &'static str, id: &str, name: &str| t.site(who, "apps", json!({"id": id, "fields": fields(name)}));
     for id in ["oldgame", "oldgamemp"] {
         assert_eq!(make(DEV, id, "Mine").await.code(), "APP_ID_TAKEN", "{id}");
     }
@@ -802,7 +839,7 @@ async fn the_network_s_own_games_are_nobody_s_to_take() {
     let waiting = apps();
     waiting.incomplete.store(true, Ordering::SeqCst);
     let t = idp(Some(waiting), &[]);
-    let make = |who: &'static str| t.site(who, "apps", json!({"id": "early", "kind": "game", "fields": fields("Early")}));
+    let make = |who: &'static str| t.site(who, "apps", json!({"id": "early", "fields": fields("Early")}));
     assert_eq!(make(DEV).await.code(), "APPS_NOT_READY");
     make(BOSS).await.ok();
 }

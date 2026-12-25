@@ -284,13 +284,13 @@ signed its player in asks for a **play key**, and hands the games that one:
   `403 KEY_LIMITED`: nobody could give the player a list back that a mod emptied. The player does it on the site, or in a launcher.
 - **It does nothing to the account.** `403 KEY_LIMITED` for deleting or renaming it, who sees its friends, its devices, a
   play key of its own, or another game's tokens, invitations and activity. It ties no gamertag to a Discord account.
-- **A launcher that its player signed in to on the site** ("Apps") has a play key itself, for every game, and never the
-  player's own. That one removes friends too, as the launcher is where players see to them, but not while the launcher
-  is paused. With it, it asks for a key for each game it starts, `game` named every time (`400 GAME_INVALID`) and
+- **The network's own launcher that its player signed in to on the site** ("Apps", "The network's own programs") has a play key itself, for
+  every game, and never the player's own. That one removes friends too, as the launcher is where players see to them.
+  With it, it asks for a key for each game it starts, `game` named every time (`400 GAME_INVALID`) and
   registered here (`403 APP_UNKNOWN`), and gives the game that. So whatever runs inside a game, a mod from somewhere else too,
-  holds a key that plays this game alone. Those keys are the launcher's: their tokens say so in `app`, they play nothing while
-  it is paused, and they end when the player signs it out. It may end them itself, and has one for each game: a new one ends the
-  one before. Like any game's, they get no token for what the network serves its launchers.
+  holds a key that plays this game alone. Those keys are the launcher's: their tokens say so in `app`, they play nothing once
+  it is no longer in the settings, and they end when the player signs it out. It may end them itself, and has one for each game: a new one
+  ends the one before. Like any game's, they get no token for what the network serves its launchers.
 - **For something that nobody approved**, such as a console's patch that a player added by its own link, the launcher adds `"testing": true`. Then only that app's developer
   and its testers get a key, also once the app is public; everybody else `403 APP_TEST_ONLY`, and the patch plays without a sign-in. Anybody can write any app's id into
   a file: without the word, that file would get a key for the app from everyone who tries it.
@@ -314,11 +314,27 @@ first, as an **app**, on the network's own site. It needs sign-in with Discord, 
 
 **What an app is.** An id (3 to 24 of `a-z 0-9`, never changed, the `game` its passes name), a name, a description, a square
 picture, a contact, whether it has rooms and which servers it has (`none`, `listed`: those registered, `anyone`: whoever runs
-one), the links to its source code, and its developer. `kind` is `game` or `launcher`: a launcher signs a player in to every
-game and is played on nothing itself. A game's app also says what it is, `form`: a multiplayer `mod` for a game that is there
+one), the links to its source code, and its developer. It also says what it is, `form`: a multiplayer `mod` for a game that is there
 without it, or a whole `recomp` that has multiplayer built in. It has the number of its game on SteamGridDB (`steamgriddb`), from which the
 site takes the game's cover, and up to 8 `authors`, each a name and a page if they have one: whoever made it, when that isn't the
 developer alone.
+
+**The network's own programs** are no apps: the launcher that players download from your site, or your app for a console. They play every
+game, so nobody makes one: they are in the settings, each with a key that you give it once and build into it.
+
+```toml
+[[apps.programs]]
+id = "examplelauncher"
+name = "Example Launcher"
+key = "app_examplelauncher_0123456789abcdef01234567"   # app_<id>_ and 24 hex digits; public, like any app's
+description = "Starts your games and signs you in."
+source = "https://git.example.net/launcher"
+image = "launcher.png"                                  # beside this file; square, 128 to 1024 pixels
+```
+
+Their players sign in as they do to an app, and the site's page says that it is yours (`kind` is `program`, with no developer). They have no
+developer, no approval, no pause and no servers, they are on no list, and nobody's app gets the id of one. To end one, take it out of
+the settings: the keys that players gave it play nothing from then on.
 
 **Its keys.** They are two things, and only one is a secret:
 
@@ -363,17 +379,17 @@ text, but for upper and lower case: the same server by another name, port or num
 good at a server that takes its own address alone. Else `403` with `APP_UNKNOWN`, `APP_PAUSED`, `APP_BANNED`,
 `APP_TEST_ONLY` or `SERVER_NOT_REGISTERED`, and a sentence the game can show. A pause puts nobody out of a match: passes run
 out within minutes. `appKey` in the call, which a game sends when `POST presence` answered `"apps": true`, is the copy's own app
-key: once that has ended, `403 APP_KEY_ENDED`. The app somebody signed in with counts as well: a paused launcher's players play
-nothing with the key it got them.
+key: once that has ended, `403 APP_KEY_ENDED`. The app somebody signed in with counts as well: nobody plays
+anything with a key from a launcher that the network has no more.
 
 Mods from before apps name no game: `unnamed_for` says for which servers they still get a pass (absent: all; `rooms`: the rooms
 players host), and `GET admin/usage` counts them under `withoutGame`, so it is known when none is left. **As long as it is absent
 an app that is paused or banned gets around it by naming no game**, and so does one that never registered: write the list as
-soon as the released mods' servers are known. A launcher that its player signed in to on the site needs no place on it: what it
+soon as the released mods' servers are known. The network's own launcher needs no place on it: what it
 asks of the Identity Provider and of `site_url` itself is for no game, and always goes on. Launchers from before apps do, for
 every address they ask a token for.
 
-**What anybody may read.** `GET /identity/v1/apps` lists them: id, kind, state, rooms, servers and their public keys; for those
+**What anybody may read.** `GET /identity/v1/apps` lists them: id, kind (`game`), state, rooms, servers and their public keys; for those
 approved also the name, description, picture, developer and whether they are verified, records server, source links, servers' addresses,
 `authors` (`[{"name", "link"}]`, the developer if they named nobody), a game's `form` and `steamgriddb`,
 and `platforms`, where players can get something of it: `pc` ("Files for the PC") and `switch` ("Crossplay with a console").
@@ -422,7 +438,7 @@ public_key = "..."                             # as this server's log says it
 
 An app can have crossplay with a console, for now `switch`. Its developer makes a **patch** for the console's own copy of the
 game, puts it on any website and gives the site its link (`https`, on the usual port). An operator approves it. The console's app loads the list of all
-patches and shows whoever has a game the apps that have one for it: nothing is built into that app. A launcher has none, and an
+patches and shows whoever has a game the apps that have one for it: nothing is built into that app. An
 app has patches for 8 games at most.
 
 **A patch** is one plain zip (stored or deflated; no password, comment, zip64 or second part) of at most 64 MB, also unpacked:

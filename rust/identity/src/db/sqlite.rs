@@ -121,7 +121,7 @@ pub(crate) const APPS: &str = "
     CREATE TABLE IF NOT EXISTS apps (
         id            TEXT PRIMARY KEY,
         name          TEXT NOT NULL,
-        kind          TEXT NOT NULL,
+        kind          TEXT NOT NULL,              -- game: there is no other
         description   TEXT NOT NULL,
         image         TEXT NOT NULL DEFAULT '',   -- the SHA-256 of app_images.bytes
         owner         TEXT NOT NULL,              -- the account id of its developer
@@ -226,7 +226,6 @@ pub(crate) const SINCE_FORMS: &str = "
     ALTER TABLE apps ADD COLUMN steamgriddb INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE apps ADD COLUMN authors TEXT NOT NULL DEFAULT '[]';
     ALTER TABLE apps ADD COLUMN seen_more TEXT NOT NULL DEFAULT '';
-    UPDATE apps SET form = '' WHERE kind = 'launcher';
     UPDATE apps SET seen_more = json_object('form', form, 'gameSource', game_source, 'serverSource', server_source) WHERE public IS NOT NULL;
 ";
 

@@ -16,7 +16,10 @@ use crate::registry::Registry;
 /// Enters them as the Identity Provider starts. A mistake in the file keeps nobody from playing: it is logged, and until it is
 /// mended only an operator makes an app, so that nobody takes the id of a game that isn't in yet.
 pub fn at_start(r: &Registry, apps: &Apps, file: &Path, now: u64) {
-    match FirstApps::load(file).map_err(|e| e.to_string()).and_then(|f| enter(r, &f, now)) {
+    match FirstApps::load(file).map_err(|e| e.to_string()).and_then(|f| match f.app.iter().find(|a| apps.program(&a.id).is_some()) {
+        Some(a) => Err(format!("{} is a program of the network's own", a.id)),
+        None => enter(r, &f, now),
+    }) {
         Ok(lines) => lines.iter().for_each(|l| println!("apps: {l}")),
         Err(e) => {
             eprintln!("identity: [apps] first_apps {}: {e}. Only an operator makes an app until this is mended", file.display());
@@ -79,7 +82,7 @@ fn one(tx: &Transaction, a: &FirstApp, image: Option<&[u8]>, by: &Actor, now: u6
         steamgriddb: Some(a.steamgriddb),
         authors: Some(a.authors.iter().map(|by| Author { name: by.name.clone(), link: by.link.clone() }).collect()),
     };
-    let (_, key) = Registry::make_app_in(tx, &a.id, &a.kind, &fields, by, usize::MAX, now)?;
+    let (_, key) = Registry::make_app_in(tx, &a.id, &fields, by, usize::MAX, now)?;
     if let Some(bytes) = image {
         Registry::set_app_image_in(tx, &a.id, bytes, by, now)?;
     }
@@ -190,7 +193,7 @@ mod tests {
         }
         let make = |name: &str, id: &str| {
             let by = Actor { uid: r.uid(name).unwrap(), discord: r.discord_of(name).unwrap(), role: Role::Developer };
-            r.make_app(id, "game", &Fields { name: Some(id.into()), contact: Some("dev@example.net".into()), ..Fields::default() }, &by, 9, 6).unwrap();
+            r.make_app(id, &Fields { name: Some(id.into()), contact: Some("dev@example.net".into()), ..Fields::default() }, &by, 9, 6).unwrap();
         };
         make("Eve", "starblazer");
         make("Dev", "roomy");
