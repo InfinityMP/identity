@@ -470,7 +470,7 @@ pub fn public_router(accounts: Accounts, prefix: &str) -> Router {
         .merge(crate::players::router(accounts, prefix))
 }
 
-/// `server admin`'s calls (loopback and the admin token): profiles, bans, reports.
+/// `identity-server admin`'s calls (loopback and the admin token): profiles, bans, reports.
 pub fn admin_router(accounts: Accounts, prefix: &str) -> Router {
     let p = |path: &str| format!("{prefix}{path}");
     Router::new()

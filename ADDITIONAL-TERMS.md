@@ -22,5 +22,5 @@ version or for any earlier one. The copyright and license notices in the files s
 
 ## 3. Earlier versions
 
-This code was published as a part of NobodyPlaysLonelyNow before. Its versions from before these terms (up to and including commit
-144f092 there) were offered under the GNU General Public License, version 3 or later, and keep that license.
+This code was published as a part of NobodyPlaysLonelyNow before. Its versions from before these terms, up to and
+including commit 4fbfd0a (2026-12-17) of this repository, were offered under the GNU General Public License, version 3 or later, and keep that license.

@@ -44,7 +44,7 @@ pub struct PrivacyCfg {
     pub enforce: bool,
 }
 
-/// `server identity [config/identity.toml]`: the Identity Provider, the home of a network's gamertags, PINs and
+/// `identity-server serve [config/identity.toml]`: the Identity Provider, the home of a network's gamertags, PINs and
 /// friends that its game servers trust (docs/identity-provider.md).
 #[derive(Debug, Deserialize)]
 pub struct IdentityConfig {
@@ -349,16 +349,16 @@ fn d_identity_bind() -> String { "127.0.0.1:7999".into() }
 pub struct IdentityToken {
     /// Key id stamped in the identity tokens.
     pub kid: String,
-    /// File holding the base64url Ed25519 seed (`server keygen`).
+    /// File holding the base64url Ed25519 seed (`identity-server keygen`).
     pub private_key_file: PathBuf,
     /// How long a token lasts; the launcher asks for a new one as needed.
     #[serde(default = "d_identity_ttl")]
     pub ttl_secs: u64,
-    /// The only servers players get tokens for: each one's public seat endpoint, exactly as its `[beholder] endpoint`
+    /// The only servers players get tokens for: each one's public seat endpoint, exactly as its own `[announce] endpoint`
     /// (the audience its tokens must name). Empty: any server may take this Identity Provider's accounts.
     #[serde(default)]
     pub audiences: Vec<String>,
-    /// Other keys to publish and take beside the one it signs with, each `kid:base64url-public-key` (as `server keygen`
+    /// Other keys to publish and take beside the one it signs with, each `kid:base64url-public-key` (as `identity-server keygen`
     /// prints it): the next one before it is used, the last one until its tokens have run out.
     #[serde(default)]
     pub also_keys: Vec<String>,
@@ -500,14 +500,14 @@ pub struct RegistryCfg {
     /// SQLite database of profiles (hashed PINs); an old .json is imported once. Absent: in memory only.
     #[serde(default)]
     pub file: Option<PathBuf>,
-    /// Names only the admin can register (`server admin register <name>`).
+    /// Names only the admin can register (`identity-server admin register <name>`).
     #[serde(default)]
     pub reserved_names: Vec<String>,
     /// Unused names become free after this many days (0 = never). Absent: [`SERVER_EXPIRE_DAYS`] for a game server's
     /// own accounts, [`IDENTITY_EXPIRE_DAYS`] for an Identity Provider's.
     #[serde(default)]
     pub expire_days: Option<u64>,
-    /// File with the token `server admin` sends (loopback only).
+    /// File with the token `identity-server admin` sends (loopback only).
     #[serde(default)]
     pub admin_token_file: Option<PathBuf>,
 }

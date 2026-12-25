@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
-//! `server identity`: load the key, open the registry, serve the Identity Provider until Ctrl-C.
+//! `identity-server serve`: load the key, open the registry, serve the Identity Provider until Ctrl-C.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +15,7 @@ use crate::token::Issuer;
 pub async fn serve(cfg: &config::IdentityConfig) -> Result<(), Box<dyn std::error::Error>> {
     let t = &cfg.token;
     let seed = std::fs::read_to_string(&t.private_key_file)
-        .map_err(|e| format!("reading {}: {e} (create one with `server keygen`)", t.private_key_file.display()))?;
+        .map_err(|e| format!("reading {}: {e} (create one with `identity-server keygen`)", t.private_key_file.display()))?;
     let issuer = Issuer::from_seed_b64(&cfg.identity.public_url, &t.kid, &seed, t.ttl_secs)
         .map_err(|e| format!("{}: {e}", t.private_key_file.display()))?
         .also_issuers(&cfg.identity.also_issuer);

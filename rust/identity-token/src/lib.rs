@@ -151,7 +151,7 @@ impl Issuer {
         Self { iss: iss.into(), kid: kid.into(), key, ttl_secs, also: Vec::new(), others: Vec::new() }
     }
 
-    /// From the 32-byte seed encoded as base64url (`server keygen`).
+    /// From the 32-byte seed encoded as base64url (`identity-server keygen`).
     pub fn from_seed_b64(iss: impl Into<String>, kid: impl Into<String>, seed: &str, ttl_secs: u64) -> Result<Self, TokenError> {
         let seed: [u8; 32] = B64.decode(seed.trim()).ok().and_then(|b| b.try_into().ok()).ok_or(TokenError::Malformed)?;
         Ok(Self::new(iss, kid, SigningKey::from_bytes(&seed), ttl_secs))

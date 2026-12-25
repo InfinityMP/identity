@@ -11,13 +11,15 @@ AGPL, section 13).
 ## The token checker
 
 `rust/identity-token`, which signs and checks the passes players carry to a game server, is under the MIT license
-(`rust/identity-token/LICENSE`), so any server can use it, whatever its own license.
+(`rust/identity-token/LICENSE`), so any server can use it, whatever its own license. Its versions from before commit 27a9666
+(2026-12-23) were under this repository's license of the time.
 
 ## Where it comes from
 
 Until December 2026 this code was part of NobodyPlaysLonelyNow, and its history came along. That was adapted from MKWMP, Copyright (C)
-2026 Alexandre and contributors, GNU General Public License, version 3 or later, at its commit 7d3682a (release 1.9.1). Versions from
-before 2026-12-17 were under the GPL, version 3 or later, and keep that license.
+2026 Alexandre and contributors, GNU General Public License, version 3 or later, at its commit 7d3682a (release 1.9.1). Versions up
+to and including commit 4fbfd0a (2026-12-17) were under the GPL, version 3 or later, and keep that license. Every contributor agreed to the
+change.
 
 ## Third-party components
 

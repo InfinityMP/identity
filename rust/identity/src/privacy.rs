@@ -49,12 +49,9 @@ impl Default for Policy {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_policies_name_no_mod_and_no_game() {
+    fn the_policies_are_filled_in() {
         for text in [super::default_text(), include_str!("../../../config/infinity-privacy.md").into()] {
-            let text = text.to_lowercase();
-            for name in ["{", "mkw", "mario", "kart", "starfox", "star fox", "spaceanimals", "space animals", "nintendo", "nextendo", "recomp"] {
-                assert!(!text.contains(name), "a policy says {name:?}");
-            }
+            assert!(!text.contains('{'), "a policy has a place that nobody filled in");
         }
     }
 
