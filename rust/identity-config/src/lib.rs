@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! What an Identity Provider reads at its start: `config/identity.toml`, and the settings about accounts that a game server with
 //! accounts of its own has too. Path fields resolve relative to the file's directory, so configs are portable.
@@ -54,11 +54,11 @@ pub struct IdentityConfig {
     pub registry: RegistryCfg,
     #[serde(default)]
     pub privacy: PrivacyCfg,
-    /// The names players read of the network's games, by game id: `starfoxmp = "SpaceAnimalsMP"`. Friends lists carry them,
+    /// The names players read of the network's games, by game id: `starblazer = "Star Blazer"`. Friends lists carry them,
     /// so a mod can name a game it has never heard of. A game left out is told by its id alone.
     #[serde(default)]
     pub games: std::collections::BTreeMap<String, String>,
-    /// Other ids of those games: `spaceanimalsmp = "starfoxmp"`. A game that changes its id stays one game for friends and
+    /// Other ids of those games: `starblazermp = "starblazer"`. A game that changes its id stays one game for friends and
     /// invitations, whichever id a player's mod sends; what the Identity Provider keeps and tells is the id on the right.
     #[serde(default)]
     pub game_aliases: std::collections::BTreeMap<String, String>,
@@ -223,7 +223,7 @@ pub struct SnapshotsCfg {
 /// `[[snapshots.server]]`
 #[derive(Debug, Deserialize)]
 pub struct SnapshotServer {
-    /// Its name in file names and logs, e.g. `mkwmp-sao-1` (1-32 of a-z 0-9 -).
+    /// Its name in file names and logs, e.g. `moonracer-sao-1` (1-32 of a-z 0-9 -).
     pub id: String,
     /// File with the token it sends (`Authorization: Bearer`), at least 32 characters.
     pub token_file: PathBuf,
@@ -554,10 +554,10 @@ mod tests {
         assert!(cfg.token.private_key_file.ends_with("identity-ed25519.key"));
         assert!(cfg.registry.file.unwrap().ends_with("identity.db"));
         assert_eq!(cfg.registry.expire_days, Some(IDENTITY_EXPIRE_DAYS));
-        assert_eq!(cfg.games["starfoxmp"], "SpaceAnimalsMP");
-        assert_eq!(cfg.game_aliases["spaceanimalsmp"], "starfoxmp");
+        assert_eq!(cfg.games["starblazer"], "Star Blazer");
+        assert_eq!(cfg.game_aliases["starblazermp"], "starblazer");
         assert!(cfg.discord.is_none(), "the example keeps gamertag and PIN alone");
-        let p = std::env::temp_dir().join("npln_bad_identity.toml");
+        let p = std::env::temp_dir().join("identity_bad_identity.toml");
         std::fs::write(&p, "[identity]\nname=\"x\"\npublic_url=\"https://id.example.net/v1\"\n[token]\nkid=\"k\"\nprivate_key_file=\"k\"\n").unwrap();
         assert!(matches!(IdentityConfig::load(&p), Err(ConfigError::Invalid(_))));
     }
@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn discord_section_is_checked_and_its_file_resolves() {
         let load = |discord: &str| {
-            let p = std::env::temp_dir().join("npln_identity_discord.toml");
+            let p = std::env::temp_dir().join("identity_identity_discord.toml");
             let base = "[identity]\nname=\"x\"\npublic_url=\"https://id.example.net\"\n[token]\nkid=\"k\"\nprivate_key_file=\"k\"\n";
             std::fs::write(&p, format!("{base}[discord]\n{discord}")).unwrap();
             IdentityConfig::load(&p)
@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn apps_section_is_checked_and_needs_sign_in_with_discord() {
         let load = |discord: &str, apps: &str| {
-            let p = std::env::temp_dir().join("npln_identity_apps.toml");
+            let p = std::env::temp_dir().join("identity_identity_apps.toml");
             let head = "[identity]\nname=\"x\"\npublic_url=\"https://id.example.net\"\n[token]\nkid=\"id1\"\nprivate_key_file=\"k\"\n[registry]\n";
             std::fs::write(&p, format!("{head}{discord}{apps}")).unwrap();
             IdentityConfig::load(&p)
@@ -608,13 +608,13 @@ mod tests {
     #[test]
     fn snapshots_section_is_checked_and_its_files_resolve() {
         let load = |snap: &str| {
-            let p = std::env::temp_dir().join("npln_identity_snapshots.toml");
+            let p = std::env::temp_dir().join("identity_identity_snapshots.toml");
             let base = "[identity]\nname=\"x\"\npublic_url=\"https://id.example.net\"\n[token]\nkid=\"k\"\nprivate_key_file=\"k\"\n";
             std::fs::write(&p, format!("{base}{snap}")).unwrap();
             IdentityConfig::load(&p)
         };
         assert!(load("").unwrap().snapshots.is_none());
-        let server = "[[snapshots.server]]\nid=\"mkwmp-sao-1\"\ntoken_file=\"t.txt\"\ngames=[\"mkwmp\"]\n";
+        let server = "[[snapshots.server]]\nid=\"moonracer-sao-1\"\ntoken_file=\"t.txt\"\ngames=[\"moonracer\"]\n";
         let s = load(&format!("[snapshots]\ndir=\"snaps\"\n{server}")).unwrap().snapshots.unwrap();
         assert_eq!((s.max_bytes, s.min_interval_secs), (5 * 1024 * 1024, 570));
         assert!(s.dir.is_absolute() && s.server[0].token_file.is_absolute());
@@ -622,7 +622,7 @@ mod tests {
             format!("[snapshots]\ndir=\"s\"\nmin_interval_secs=10\n{server}"),
             format!("[snapshots]\ndir=\"s\"\nmax_bytes=10\n{server}"),
             format!("[snapshots]\ndir=\"s\"\n{server}{server}"),
-            "[snapshots]\ndir=\"s\"\n[[snapshots.server]]\nid=\"Bad Id\"\ntoken_file=\"t\"\ngames=[\"mkwmp\"]\n".to_string(),
+            "[snapshots]\ndir=\"s\"\n[[snapshots.server]]\nid=\"Bad Id\"\ntoken_file=\"t\"\ngames=[\"moonracer\"]\n".to_string(),
             "[snapshots]\ndir=\"s\"\n[[snapshots.server]]\nid=\"a\"\ntoken_file=\"t\"\ngames=[]\n".to_string(),
         ] {
             assert!(load(&bad).is_err(), "{bad}");
@@ -632,15 +632,15 @@ mod tests {
     #[test]
     fn games_have_ids_and_plain_names() {
         let load = |games: &str| {
-            let p = std::env::temp_dir().join("npln_identity_games.toml");
+            let p = std::env::temp_dir().join("identity_identity_games.toml");
             let base = "[identity]\nname=\"x\"\npublic_url=\"https://id.example.net\"\n[token]\nkid=\"k\"\nprivate_key_file=\"k\"\n";
             std::fs::write(&p, format!("{base}{games}")).unwrap();
             IdentityConfig::load(&p)
         };
         assert!(load("").unwrap().games.is_empty());
-        assert_eq!(load("[games]\nforzamp = \"Força\"\n").unwrap().games["forzamp"], "Força");
+        assert_eq!(load("[games]\nroadtrip = \"Estação\"\n").unwrap().games["roadtrip"], "Estação");
         let long = format!("[games]\na = \"{}\"\n", "x".repeat(GAME_NAME_MAX + 1));
-        let bad = ["[games]\nForza = \"x\"\n", "[games]\na = \"\"\n", "[games]\na = \" x\"\n", "[games]\na = \"x}\"\n",
+        let bad = ["[games]\nRoad = \"x\"\n", "[games]\na = \"\"\n", "[games]\na = \" x\"\n", "[games]\na = \"x}\"\n",
             "[games]\na = 'say \"x\"'\n", "[games]\na = \"x\\ny\"\n", &long,
             "[game_aliases]\nNew = \"old\"\n", "[game_aliases]\nnew = \"Old\"\n",
             "[game_aliases]\nnew = \"new\"\n", "[game_aliases]\na = \"b\"\nb = \"c\"\n"];
@@ -652,7 +652,7 @@ mod tests {
     #[test]
     fn token_audiences_are_server_endpoints() {
         let load = |audiences: &str| {
-            let p = std::env::temp_dir().join("npln_identity_audiences.toml");
+            let p = std::env::temp_dir().join("identity_identity_audiences.toml");
             let base = "[identity]\nname=\"x\"\npublic_url=\"https://id.example.net\"\n[token]\nkid=\"k\"\nprivate_key_file=\"k\"\n";
             std::fs::write(&p, format!("{base}{audiences}")).unwrap();
             IdentityConfig::load(&p)

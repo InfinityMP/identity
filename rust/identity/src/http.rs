@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! The accounts' HTTP API: the privacy policy and consent, profiles (gamertags and PINs), the launcher's sign-in
 //! (presence), friends, game invitations, reports, bans and their admin calls. JSON in and out; a signed-in launcher
 //! authenticates with `Authorization: Bearer <token>`, an admin call with the admin token, from this machine only.
 //!
-//! [`router`] serves it under a prefix: a seat server with its own accounts serves it as `/seat/v1/...`, beside its
+//! [`router`] serves it under a prefix: a game server with its own accounts serves it as `/seat/v1/...`, beside its
 //! seats. What the accounts need to know of the seats (is a friend playing, a ban ends a seat) comes through
 //! [`Seats`].
 
@@ -1344,7 +1344,7 @@ struct InvitesQuery {
     game: Option<String>,
 }
 
-/// The invitations waiting for the caller in one game (`?game=starfoxmp`), each given once. Another game's stay for
+/// The invitations waiting for the caller in one game (`?game=starblazer`), each given once. Another game's stay for
 /// that game. Without `game`: those sent without one.
 async fn invites_take(State(s): State<Accounts>, Query(q): Query<InvitesQuery>, h: HeaderMap) -> Response {
     let (_, who) = match member(&s, &h) {
@@ -1373,7 +1373,7 @@ async fn invites_take(State(s): State<Accounts>, Query(q): Query<InvitesQuery>, 
 
 /// Which invitations wait for the caller, in every game: `{"invites": [{"from", "game", "gameName", "at"}]}`, the
 /// latest first. They stay for their games to take, and what they carry is not told: for a launcher that says "Ana
-/// invites you to Star Fox" and starts that game. One sent by a client that names no game is left out.
+/// invites you to Star Blazer" and starts that game. One sent by a client that names no game is left out.
 async fn invites_waiting(State(s): State<Accounts>, h: HeaderMap) -> Response {
     let (token, who) = match member(&s, &h) {
         Ok(x) => x,

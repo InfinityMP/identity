@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! An Identity Provider's own program: the gamertags, PINs and friends that a network's game servers trust, and its apps
 //! (docs/identity-provider.md).
@@ -15,8 +15,8 @@ use base64::Engine as _;
 
 const USAGE: &str = "usage: identity-server --version | identity-server serve [identity.toml] | identity-server keygen [kid] | identity-server seal [new-key] [options] (see identity-server seal --help) | identity-server admin <list|register|reset-pin|release|unlink-discord> [name] [--config file] | identity-server admin <reports [open|closed|all]|close-report <id> [outcome...]|delete-report <id>> [--config file] | identity-server admin <bans|unban <name|ip>|ban <name|ip> [reason...]> [--config file]";
 const CONFIG: &str = "config/identity.toml";
-/// What it is built on, said at its start and with `--version`: where its players find the source.
-const NOTICE: &str = "Built on NobodyPlaysLonelyNow by anarqz, https://github.com/InfinityMP/NobodyPlaysLonelyNow\n\
+/// Said at its start and with `--version`: where players find the source.
+const NOTICE: &str = "Infinity's Identity, by anarqz: https://github.com/InfinityMP/identity\n\
     Free software under the GNU AGPL, version 3 or later, with additional terms (ADDITIONAL-TERMS.md); no warranty.";
 
 /// The private seed, for `[token] private_key_file`, and the public key.

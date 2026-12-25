@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! Launcher presence: a profile signed in with its PIN, without a seat. It
 //! is what the friends API authenticates with, and it is what "online"
@@ -31,7 +31,7 @@ struct Entry {
     activity: Option<Activity>,
 }
 
-/// What a signed-in launcher says its player is doing: the game (its product id, e.g. `starfoxmp`), the server it
+/// What a signed-in launcher says its player is doing: the game (its product id, e.g. `starblazer`), the server it
 /// plays on (its public seat endpoint), and whether friends may join. Friends see it as "playing".
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Activity {
@@ -41,7 +41,7 @@ pub struct Activity {
     pub joinable: bool,
 }
 
-/// A game id (its product id, e.g. `starfoxmp`): 1-24 of `[a-z0-9-]`.
+/// A game id (its product id, e.g. `starblazer`): 1-24 of `[a-z0-9-]`.
 pub fn valid_game(game: &str) -> bool {
     (1..=24).contains(&game.len()) && game.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
@@ -204,13 +204,13 @@ mod tests {
     fn activity_is_the_latest_presence_s_and_tells_friends() {
         let mut p = Presence::default();
         let (pc, deck) = (p.sign_in("Ana", "h", 0), p.sign_in("Ana", "h", 1));
-        let sf = Activity { game: "starfoxmp".into(), server: "https://play.example.net:8001".into(), joinable: true };
+        let sf = Activity { game: "starblazer".into(), server: "https://play.example.net:8001".into(), joinable: true };
         let c = p.changes();
         assert!(p.set_activity(&pc, Some(sf.clone())));
         assert_eq!((p.activity("ana", 2), p.changes()), (Some(&sf), c + 1));
         assert!(p.set_activity(&pc, Some(sf.clone())));
         assert_eq!(p.changes(), c + 1, "the same activity again is no change");
-        let mk = Activity { game: "mkwmp".into(), server: "https://play.example.net:8000".into(), joinable: false };
+        let mk = Activity { game: "moonracer".into(), server: "https://play.example.net:8000".into(), joinable: false };
         p.set_activity(&deck, Some(mk.clone()));
         p.touch(&deck, 10);
         assert_eq!(p.activity("ana", 10), Some(&mk), "the most recently seen presence's");
@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(p.activity("ana", 10), Some(&sf));
         assert!(!p.set_activity("nobody", None));
         assert!(sf.is_valid() && mk.is_valid());
-        assert!(!Activity { game: "Star Fox".into(), ..sf.clone() }.is_valid());
+        assert!(!Activity { game: "Star Blazer".into(), ..sf.clone() }.is_valid());
         assert!(!Activity { server: "play.example.net".into(), ..sf }.is_valid());
     }
 
@@ -228,11 +228,11 @@ mod tests {
         let play = |game: &str| Some(Activity { game: game.into(), server: "https://play.example.net".into(), joinable: false });
         let (pc, deck) = (p.sign_in("Ana", "h", 0), p.sign_in("ana", "h", 5));
         p.sign_in("Bia", "h", 5);
-        p.set_activity(&pc, play("mkwmp"));
-        p.set_activity(&deck, play("starfoxmp"));
-        assert_eq!(p.totals(5), (2, BTreeMap::from([("starfoxmp".to_string(), vec!["A".to_string()])])));
+        p.set_activity(&pc, play("moonracer"));
+        p.set_activity(&deck, play("starblazer"));
+        assert_eq!(p.totals(5), (2, BTreeMap::from([("starblazer".to_string(), vec!["A".to_string()])])));
         p.set_activity(&deck, None);
-        assert_eq!(p.totals(5), (2, BTreeMap::from([("mkwmp".to_string(), vec!["A".to_string()])])));
+        assert_eq!(p.totals(5), (2, BTreeMap::from([("moonracer".to_string(), vec!["A".to_string()])])));
         assert_eq!(p.totals(6 + TTL_MS), (0, BTreeMap::new()), "lapsed, not swept yet");
     }
 

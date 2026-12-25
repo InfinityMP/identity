@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! The player's identity: gamertags and their PINs, consent to the privacy policy, friends, reports and bans
 //! (`registry`), the launcher's sign-ins (`presence`), the policy itself (`privacy`), what a name may be (`names`) and
@@ -7,7 +7,7 @@
 //! games registered with the network (`apps`), which its site shows and changes (`site`), with their patches for a console
 //! (`crossplay`) and the seal on what was approved (`seal`).
 //!
-//! A seat server with its own accounts embeds this crate; an Identity Provider serves it to the game servers that
+//! A game server with its own accounts embeds this crate; an Identity Provider serves it to the game servers that
 //! trust it (docs/identity-provider.md).
 
 pub mod admin;

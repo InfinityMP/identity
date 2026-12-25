@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! By which of its names an Identity Provider that moved is still reached, and by which clients: so that the old name can
 //! go once nobody asks for it. Counted by day, in memory; a client is what its software calls itself (`User-Agent`, its
-//! first word: `mkwmp`, `infinity-launcher/2.1.0`). Nothing about a player is kept: no address, name or account.
+//! first word: `moonracer`, `infinity-launcher/2.1.0`). Nothing about a player is kept: no address, name or account.
 //!
 //! `GET /identity/v1/admin/usage` (loopback, the stats token): `{"today": {name: {client: requests}}, "yesterday": {...}}`.
 //! The log has each day's sum once the next one starts, while there is more than one name.
@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn a_client_is_the_first_word_it_calls_itself() {
         for (agent, want) in [
-            (Some("mkwmp"), "mkwmp"),
+            (Some("moonracer"), "moonracer"),
             (Some("infinity-launcher/2.1.0 (Windows)"), "infinity-launcher/2.1.0"),
             (Some("Mozilla/5.0 (X11; Linux) Firefox"), "Mozilla/5.0"),
             (Some("<script>"), "unnamed"),
@@ -125,16 +125,16 @@ mod tests {
     fn days_are_counted_apart() {
         let (u, old, new) = (Usage::default(), "https://id.example.net", "https://id.example.org");
         let day = |n: u64| n * DAY_MS + 5;
-        assert_eq!(u.count(old, Some("mkwmp"), day(100)), None);
-        u.count(old, Some("mkwmp"), day(100));
+        assert_eq!(u.count(old, Some("moonracer"), day(100)), None);
+        u.count(old, Some("moonracer"), day(100));
         u.count(new, None, day(100));
-        assert_eq!(u.told(day(100)), json!({"today": {old: {"mkwmp": 2}, new: {"unnamed": 1}}, "yesterday": {}}));
-        let ended = u.count(new, Some("starfoxmp"), day(101)).expect("the day before");
+        assert_eq!(u.told(day(100)), json!({"today": {old: {"moonracer": 2}, new: {"unnamed": 1}}, "yesterday": {}}));
+        let ended = u.count(new, Some("starblazer"), day(101)).expect("the day before");
         assert_eq!(
             lines(&ended),
-            [format!("identity: reached as {old}: 2 requests in a day (mkwmp 2)"), format!("identity: reached as {new}: 1 requests in a day (unnamed 1)")]
+            [format!("identity: reached as {old}: 2 requests in a day (moonracer 2)"), format!("identity: reached as {new}: 1 requests in a day (unnamed 1)")]
         );
-        assert_eq!(u.told(day(101)), json!({"today": {new: {"starfoxmp": 1}}, "yesterday": {old: {"mkwmp": 2}, new: {"unnamed": 1}}}));
+        assert_eq!(u.told(day(101)), json!({"today": {new: {"starblazer": 1}}, "yesterday": {old: {"moonracer": 2}, new: {"unnamed": 1}}}));
         assert_eq!(u.told(day(105)), json!({"today": {}, "yesterday": {}}), "nothing yesterday");
     }
 

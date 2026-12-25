@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! Sign in with Discord (`[discord] oauth_client_id`): a player makes or recovers their gamertag with one Discord
 //! login, typing no PIN. The gamertag still has a PIN (the server makes it): the game keeps it as its device key and
@@ -127,7 +127,7 @@ impl RealDiscord {
     pub fn new(client_id: &str, secret: &str, bot_token: Option<String>) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
-            .user_agent(concat!("NPLN-identity (https://github.com/InfinityMP/NobodyPlaysLonelyNow, ", env!("CARGO_PKG_VERSION"), ")"))
+            .user_agent(concat!("Infinity-identity (https://github.com/InfinityMP/identity, ", env!("CARGO_PKG_VERSION"), ")"))
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self { http, client_id: client_id.into(), secret: secret.into(), bot_token })

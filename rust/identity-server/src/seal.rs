@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! `identity-server seal`: on an operator's own computer, the seal of what they approved on the site (docs/identity-provider.md
 //! "The seal"). The site is not believed here: it says what waits, and its operator says what they looked at.
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_file_or_a_version_from_before_is_told() {
-        let log = Log(std::env::temp_dir().join(format!("npln-seal-{}.log", std::process::id())));
+        let log = Log(std::env::temp_dir().join(format!("identity-seal-{}.log", std::process::id())));
         let _ = std::fs::remove_file(&log.0);
         let item = |app: &str, version: &str, two: &str| {
             let v = json!({"format": 1, "waiting": [{"platform": "pc", "app": app, "version": version, "files": [{"target": "linux-x64", "size": 5, "sha256": two.repeat(32)}]}]});
@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_file_is_known_by_its_bytes() {
-        let folder = std::env::temp_dir().join(format!("npln-seal-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("identity-seal-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("right.zip"), "hello").unwrap();
         std::fs::write(folder.join("same size.zip"), "hallo").unwrap();

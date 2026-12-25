@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! Players' profiles through the Identity Provider's router (`/identity/v1/players/*`), and who sees a friends list,
 //! set by the player in the launcher or on the website (`/identity/v1/web/friends-visibility`).
@@ -37,7 +37,7 @@ fn idp() -> (Router, Arc<Registry>) {
         custom_message: None,
         ..DiscordLinks::default()
     };
-    let games = BTreeMap::from([("mkwmp".to_string(), "Mario Kart World".to_string())]);
+    let games = BTreeMap::from([("moonracer".to_string(), "Moon Racer".to_string())]);
     let accounts = Accounts::new(Registry::open(None, &[], 365).unwrap(), None, Arc::new(|| NOW_MS), Arc::new(NoSeats))
         .with_discord(Some(Arc::new(links)))
         .with_games(games);
@@ -90,14 +90,14 @@ async fn a_profile_shows_presence_to_friends_and_the_friends_list_by_its_owners_
     let (ana, bo, cy) = (player(&app, "Ana").await, player(&app, "Bia").await, player(&app, "Cora").await);
     befriend(&app, ("Ana", &ana), ("Bia", &bo)).await;
     let (st, _) = call(&app, "PUT", "/identity/v1/presence/activity", Some(&ana),
-        Some(json!({"game": "mkwmp", "server": "https://play.example.net:7000", "joinable": true}))).await;
+        Some(json!({"game": "moonracer", "server": "https://play.example.net:7000", "joinable": true}))).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
 
     // A friend: presence and the list.
     let (st, v) = profile(&app, &bo, "ana").await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!((v["name"].as_str(), v["relation"].as_str(), v["online"].as_bool()), (Some("Ana"), Some("friend"), Some(true)));
-    assert_eq!(v["playing"], json!({"game": "mkwmp", "title": "Mario Kart World", "inLobby": false, "kind": null, "kindName": null,
+    assert_eq!(v["playing"], json!({"game": "moonracer", "title": "Moon Racer", "inLobby": false, "kind": null, "kindName": null,
         "state": null, "stateName": null, "course": null}));
     assert_eq!((v["friendsVisibility"].as_str(), v["friends"].clone()), (Some("members"), json!([{"name": "Bia", "avatarUrl": null}])));
     assert!(v["playing"].get("server").is_none(), "where they play stays in the friends list");
@@ -112,7 +112,7 @@ async fn a_profile_shows_presence_to_friends_and_the_friends_list_by_its_owners_
     assert_eq!((st, v["relation"].as_str(), v["online"].as_bool()), (StatusCode::OK, Some("owner"), Some(true)));
     assert_eq!(v["friends"], json!([{"name": "Bia", "avatarUrl": null, "state": "online", "game": null, "gameName": null}]));
     let (_, v) = call(&app, "GET", "/identity/v1/players/me", Some(&bo), None).await;
-    assert_eq!(v["friends"], json!([{"name": "Ana", "avatarUrl": null, "state": "playing", "game": "mkwmp", "gameName": "Mario Kart World"}]));
+    assert_eq!(v["friends"], json!([{"name": "Ana", "avatarUrl": null, "state": "playing", "game": "moonracer", "gameName": "Moon Racer"}]));
 
     // Only me: nobody else sees the list, the owner still does.
     let (st, v) = call(&app, "PUT", "/identity/v1/players/me/friends-visibility", Some(&ana), Some(json!({"friendsVisibility": "me"}))).await;

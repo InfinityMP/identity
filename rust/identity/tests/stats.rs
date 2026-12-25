@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! `GET /admin/stats`: counts and initials, for this machine, with a token that opens nothing else.
 
@@ -22,7 +22,7 @@ const NOW: u64 = 1_800_000_000_000;
 fn accounts() -> Accounts {
     let registry = Registry::open(None, &[], 30).unwrap();
     Accounts::new(registry, Some("admin".into()), Arc::new(|| NOW), Arc::new(NoSeats))
-        .with_games([("mkwmp".to_string(), "MKW".to_string()), ("starfoxmp".to_string(), "Star Fox".to_string())].into())
+        .with_games([("moonracer".to_string(), "Moon Racer".to_string()), ("starblazer".to_string(), "Star Blazer".to_string())].into())
 }
 
 fn app(accounts: Accounts, peer: &str) -> Router {
@@ -45,7 +45,7 @@ async fn counts_without_names_or_unknown_games() {
     let a = accounts().with_stats_token(Some("stats".into()));
     {
         let mut p = a.presence().lock().unwrap();
-        for (name, game) in [("AnaLu", Some("mkwmp")), ("Bia", Some("made-up")), ("Caio", None)] {
+        for (name, game) in [("AnaLu", Some("moonracer")), ("Bia", Some("made-up")), ("Caio", None)] {
             let t = p.sign_in(name, "h", NOW);
             p.set_activity(&t, game.map(|g| Activity { game: g.into(), server: "https://play.example.net".into(), joinable: true }));
         }
@@ -54,7 +54,7 @@ async fn counts_without_names_or_unknown_games() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v, json!({
         "registered": 0, "online": 3, "playing": 2, "otherGames": 1,
-        "games": {"mkwmp": {"playing": 1, "initials": ["AL"]}, "starfoxmp": {"playing": 0, "initials": []}},
+        "games": {"moonracer": {"playing": 1, "initials": ["AL"]}, "starblazer": {"playing": 0, "initials": []}},
     }));
 }
 
@@ -82,12 +82,12 @@ async fn a_banned_or_lapsed_player_is_gone_and_the_list_is_bounded() {
     let play = |name: &str, seen: u64| {
         let mut p = a.presence().lock().unwrap();
         let t = p.sign_in(name, "h", seen);
-        p.set_activity(&t, Some(Activity { game: "mkwmp".into(), server: "https://play.example.net".into(), joinable: false }));
+        p.set_activity(&t, Some(Activity { game: "moonracer".into(), server: "https://play.example.net".into(), joinable: false }));
     };
     play("Lapsed", NOW - identity::presence::TTL_MS - 1);
     play("Banned", NOW);
     let here = app(a.clone(), "127.0.0.1:4000");
-    let game = |v: &Value| v["games"]["mkwmp"].clone();
+    let game = |v: &Value| v["games"]["moonracer"].clone();
     assert_eq!(game(&get(&here, "stats", "stats", false).await.1), json!({"playing": 1, "initials": ["B"]}));
     a.apply_ban("Banned", None, "test", "").unwrap();
     assert_eq!(game(&get(&here, "stats", "stats", false).await.1), json!({"playing": 0, "initials": []}));

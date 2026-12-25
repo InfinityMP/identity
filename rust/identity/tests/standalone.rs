@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! The accounts served alone, with no seats, under a prefix of their own: what an Identity Provider serves.
 
@@ -58,10 +58,10 @@ async fn accounts_and_friends_work_without_seats() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(r["friends"], json!([{"name": "Bia", "state": "online"}]));
 
-    // The policy is served at the root, as a seat server serves it.
+    // The policy is served at the root, as a game server serves it.
     let (st, _) = call(&app, "GET", "/privacy", None, None).await;
     assert_eq!(st, StatusCode::OK);
-    // Nothing of a seat server is here.
+    // Nothing of a game server is here.
     assert_eq!(call(&app, "GET", "/identity/v1/status", None, None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&app, "GET", "/seat/v1/friends", Some(&ana), None).await.0, StatusCode::NOT_FOUND);
 }

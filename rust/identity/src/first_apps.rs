@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! `[apps] first_apps`: the games a network has already when it turns `[apps]` on, entered from a file at start, for one
 //! developer. By the operators' hand, so already approved if the file says so.
@@ -107,7 +107,7 @@ mod tests {
 
     impl Folder {
         fn new(name: &str, text: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("npln-first-apps-{}-{name}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("identity-first-apps-{}-{name}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("star.png"), crate::apps::tests::png(256)).unwrap();
             std::fs::write(dir.join("apps.toml"), text).unwrap();

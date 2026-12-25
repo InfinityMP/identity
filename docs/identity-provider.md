@@ -1,67 +1,34 @@
 # The Identity Provider
 
-Status, 2026-12-10: built and live. The Identity Provider runs at https://id.anarqz.dev (shown to players as
-"Infinity"), and the official MKWMP and StarFoxMP servers trust it, since MKWMP 2.0.0 and StarFoxMP 0.3.0.
+One account for every game of a network: a gamertag, what signs it in, and friends. Game servers trust it in place of accounts of
+their own. Infinity's answers at https://id.infinitymp.dev, and anybody can run one for a network of theirs.
 
-## Goal
-
-A player has one gamertag, one PIN and one friends list for every game of a network, and the network's game servers
-run side by side on one machine:
-
-| Process | Port (example) | What it is |
-| --- | --- | --- |
-| Identity Provider | 7999 | gamertags, PINs, consent, friends, presence, invitations, reports, bans |
-| MKWMP server | 7000 (seat API) + its lobby ports | seats, queue, seat tickets, lobby, matches |
-| StarFoxMP server | 7001 (seat API) + its lobby ports | the same, with Star Fox's rules |
-
-All three run the NPLN server program. A game server either keeps its own accounts (**local identity**, as every
-server does today) or trusts an Identity Provider (**remote identity**). Each game server's lobby ports (NPLN, Gamesync,
-TURN, NAT, voice) are its own config; the mod learns them from that server's `/seat/v1/status` and its lobby. So the
-servers never share a port, and the Beholder only needs each server's seat endpoint.
+It knows no game and no game's protocol: a game is an id, a name and a picture, a server is an address, and what games tell each
+other through it (where a player is, an invitation's content) is text that only they understand.
 
 ## Who owns what
 
 | The Identity Provider | Each game server |
 | --- | --- |
-| `registry`: profiles (name, PIN hash), consent, reports, network bans | `roster`: seats, queue, seat tickets, lobby roster |
-| friends, friend requests, presence, invitations | its own bans (names and addresses), always |
+| profiles (name, PIN hash), consent, reports, network bans | who plays on it, and what it keeps about them |
+| friends, friend requests, presence, invitations | its own bans, always |
 | identity tokens, and the keys that check them | checking identity tokens |
-| its privacy policy (it keeps the personal data) | the lobby |
+| its privacy policy (it keeps the personal data) | the game |
 
 ## The identity origin
 
-Every server has an **identity origin**: the `identity` URL it announces (in its Beholder listing, and in
-`/seat/v1/status` for an address the player typed in), or else **its own seat endpoint**. So a server with local
-identity is its own Identity Provider, and the mod handles both cases the same way.
+A server says which Identity Provider it trusts: the `identity` in its Beholder listing, or in its own status for an address the
+player typed in. A server with accounts of its own is its own origin, so a game handles both the same way.
 
-## The mod's side
-
-Today the mod keeps an account (name, PIN, consent) **per server** (`acct.<key>`, `account_server_key`), and a PIN
-never goes to a server that didn't issue it. The only change is the key: **accounts are kept per identity origin.**
-
-- **The Identity Provider always comes from the server the player chose.** The mod has no Identity Provider of its
-  own and never asks the player to pick one: playing on a server means using the accounts that server trusts.
-- The flow: the mod asks the Beholder for its game's servers (`starfoxmp`, say). Each listing gives the server's
-  address, its seats (players, capacity, queue) and its `identity`. The player picks a server; the mod now knows
-  that server's Identity Provider and registers or signs in **there** (name and PIN). Then it connects to the game
-  server, which checks the token and gives a seat or a place in line. Registering needs no free seat.
-- If an account is already kept for that server's identity origin, it is used with no question. A player who moves
-  between Infinity Official's MKWMP and StarFoxMP servers, or any servers naming the same Identity Provider, is never
-  asked again. A self-hosted server with its own accounts is its own origin: the player registers there.
-- A PIN only goes to the identity origin it was issued for. A server that claims another network's Identity Provider
-  as its own gets only an identity token addressed to it (below), never the PIN.
-- Friends, presence and invitations go to the chosen server's Identity Provider, so they reach friends on every
-  server and game that trusts it ("playing StarFoxMP").
-- A server that adopts an Identity Provider later, or a mod updated from a version that knew none: `servers_follow`,
-  which each mod calls once at its start, asks the chosen server's status and follows what it names.
-- Existing settings migrate on their own: the official MKWMP server's `acct.<key>` entry becomes the Infinity
-  Identity Provider's entry. An Identity Provider that doesn't know the name answers `PROFILE_NOT_FOUND`, and the mod
-  registers it there again with the saved PIN (MKWMP 1.9.3 does the same through its server). Friends don't come along,
-  and someone else may have taken the name.
+- **The Identity Provider comes from the server the player chose.** A game never asks a player to pick one.
+- Accounts are kept **per identity origin**: servers naming the same one share the player's account, and nothing is asked again.
+- A PIN or key goes to the origin it was issued by, never to a game server. A server that names another network's Identity
+  Provider gets only a token addressed to it (below).
+- Friends, presence and invitations go there too, so they reach friends on every server and in every game that trusts it.
 
 ## Identity tokens
 
-Same format as seat tickets (`ticket` crate): `<prefix>.<payload>.<sig>`, Ed25519, base64url. The `identity-token` crate signs and checks them.
+`nplnid1.<payload>.<sig>`, Ed25519, base64url. (The prefix is older than this repository's name, and released servers check it.) The `identity-token` crate signs and checks them.
 
 ```json
 {"v":1,"iss":"https://id.example.net","kid":"id1","sub":"<name key>","uid":"<account id>","name":"Peppy",
@@ -73,7 +40,7 @@ Same format as seat tickets (`ticket` crate): `<prefix>.<payload>.<sig>`, Ed2551
 - **`aud` binds the token to one server.** A game server accepts only tokens whose `aud` is its own public endpoint,
   so no server can replay a player's token at another.
 - **An Identity Provider may serve only its own servers:** `[token] audiences` lists their seat endpoints, exactly as
-  each server's `[beholder] endpoint`. A token for any other server is refused (`403 AUDIENCE_NOT_ALLOWED`), so such a
+  each server announces it. A token for any other server is refused (`403 AUDIENCE_NOT_ALLOWED`), so such a
   server keeps its own accounts. Without the list, any server may take its accounts.
 - The game server checks the signature against `GET /identity/v1/keys`, which it fetches at start and again when it
   meets an unknown `kid`. **Taking a seat never waits on the Identity Provider.**
@@ -93,11 +60,11 @@ Same format as seat tickets (`ticket` crate): `<prefix>.<payload>.<sig>`, Ed2551
 
 ### Replacing the signing key
 
-`[token] also_keys` lists other keys, each `kid:public-key` (as `server keygen` prints it). They are published by `GET
+`[token] also_keys` lists other keys, each `kid:public-key` (as `identity-server keygen` prints it). They are published by `GET
 /keys` and tokens they signed are taken, but none is signed with. Servers fetch the keys every 5 minutes, and again when a
 token names one they don't know. To replace a key with nobody signed out:
 
-1. Make the next one (`server keygen id2`), and list it: `also_keys = ["id2:<its public key>"]`. Restart.
+1. Make the next one (`identity-server keygen id2`), and list it: `also_keys = ["id2:<its public key>"]`. Restart.
 2. Ten minutes later sign with it: `kid = "id2"`, its file, and the old one listed: `also_keys = ["id1:<its public
    key>"]`. Restart.
 3. A day later (a token's life, and the seats checked with old tokens) drop the old one from the list.
@@ -106,52 +73,30 @@ When a key has leaked, skip step 1 and never list it: every server that asks aga
 
 ## How a game server uses the Identity Provider
 
-1. **Taking a seat:** `POST /seat/v1/sessions {"identityToken": "..."}` instead of `{name, pin}`. The server checks
-   the token, then its own bans, then seats the player as today. The seat ticket for the lobby doesn't change.
-   A game whose lobby reads tickets of its own gives the seat server their format (`seat::Options::ticket_format`,
-   with `seat::serve_with`): each seat's ticket is then made from the player's account (`uid`), gamertag and times,
-   renewed past half its life like the server's own. Such a server needs an Identity Provider, and seats no token
-   without a `uid` (403 `ACCOUNT_REQUIRED`). Its lobby, which knows players by account, asks the roster call about
-   them with `"accounts": [...]`; each seated one comes back with its session and `"account"`. `server::Follow`
-   keeps a NEX game's players in step that way (`nex::Accounts::admit`, `nex::seats::Seats`).
-2. **Friends in the lobby:** the lobby roster gives the game each player's friends. The server reads the friend names
-   once per seat with the player's token (`GET /identity/v1/friends/names`, bearer = the token, whose `aud` is this
-   server), and again when the mod brings a fresh token (`PUT /seat/v1/sessions/:id/identity`). Which of those friends are seated here is the
-   server's own knowledge, as today.
+1. **A player comes in** with a token addressed to this server. The server checks it, then its own bans. It should take none without a
+   `uid` if it keeps anything about its players.
+2. **Friends:** `GET /identity/v1/friends/names` (bearer: the player's token, whose `aud` is this server) answers their friends' names.
    Besides `friends` (names), the answer has `friendAccounts`: `[{"name", "uid"}]`. With `[token] friend_ids_for` only
    the servers listed there get those: an account id is for life and the same everywhere, so a server that isn't the
    network's own learns none of people who never came to it.
    Any server asks about the players it has instead: `POST /identity/v1/seats/friends {"token", "among": [uid, …]}` (at most
    400, from their own tokens) answers `{"uid", "friends": [uid, …]}`, those among them who are friends of the token's
    player. The token must be in date.
-   A game server without an NPLN lobby has its launcher carry them instead: `PUT /seat/v1/sessions/:id/presence
-   {"data"}` (bearer: the session key) leaves what the game shows of where its player is, at most 1024 printable
-   characters only that game understands, and answers `{"friends": [{"name", "data"}]}` for the friends seated here.
-   Both must have the other as a friend; nothing outlives the seat.
-   **Invitations** name their game: `POST invites {"to", "data", "game": "starfoxmp"}`, taken with
-   `GET invites?game=starfoxmp`. A game only takes its own; a client that names none only takes those sent without one.
-   A game that changed its id has the new one in the Identity Provider's `[game_aliases]` (`spaceanimalsmp =
-   "starfoxmp"`): both ids are then one game, for invitations and for what friends see.
-3. **Reports and bans:** players file reports with the Identity Provider (released launchers through the forwarded
-   `/seat/v1/reports`), and its bans are network bans: a banned player gets no token, so within a token's lifetime
-   no server seats them. The bans a game server's lobby makes (name spoofing) are the server's own, kept in its
-   `[registry]`. *Not built:* a server with a key the Identity Provider trusts (`[identity] server_token_file`)
-   forwarding those bans to it, to make them network bans.
-4. **Seated players who no longer play** (`seat::recheck`): a token is checked once, at the seat, and the seat then
-   lives on heartbeats. So every 30 s the server sends the Identity Provider each session's identity token (the one
-   it sat down with, or the mod's fresher one), `POST /identity/v1/seats/check {"aud", "tokens"}`, and it answers
+3. **Invitations** name their game: `POST invites {"to", "data", "game": "starblazer"}`, taken with
+   `GET invites?game=starblazer`. A game only takes its own; a client that names none only takes those sent without one.
+   A game that changed its id has the new one in the Identity Provider's `[game_aliases]` (`starblazermp =
+   "starblazer"`): both ids are then one game, for invitations and for what friends see.
+4. **Reports and bans:** players file reports with the Identity Provider, and its bans are network bans: a banned player gets no
+   token, so within a token's lifetime no server takes them. A game server's own bans stay its own.
+5. **Players who no longer play:** a token is checked once, when the player comes in. So every 30 s a server sends the tokens its
+   players came with, or fresher ones, `POST /identity/v1/seats/check {"aud", "tokens"}`, and it answers
    which of those players are gone: account deleted (`PROFILE_NOT_FOUND`), banned (`BANNED`, their Discord account's
    ban too), or under `[discord] required` no longer tied to a Discord account (`DISCORD_REQUIRED`: the bot unties
    those who leave the Discord server, are banned there or lose the Member role). A token it signed for that server,
-   however old,
-   proves the player sat there, so nobody can ask about a name they hold no token of; a privacy policy not yet
-   accepted ends no seat. The server ends those sessions, and the lobby, which sees the seat dead at its next roster
-   call, also gets the names with the ban list (in memory only, never stored as bans): it expels them and refuses the
-   seat ticket they still hold, good for hours. A new seat (the Identity Provider gave a token, so they play), a
-   check that finds them playing again, or the end of their last ticket lifts that. Nobody's seat ends when the
-   Identity Provider can't be reached or has no seat check, nor when it says more than half the seats at once (and
-   more than 5) are gone.
-5. **If the Identity Provider is down,** seated players keep playing and tokens already issued still seat players
+   however old, proves the player was there, so nobody can ask about a name they hold no token of; a privacy policy not yet
+   accepted ends nobody's play. A server should end nobody's play when the Identity Provider can't be reached, nor when it says
+   that more than half its players at once (and more than 5) are gone.
+6. **If the Identity Provider is down,** those who play keep playing, and tokens already issued still let players in
    until they expire. New sign-ins and friends wait.
 
 ## Discord links (`[discord]`)
@@ -182,7 +127,7 @@ below), which is off until `oauth_client_id` is set.
   (`409 GAMERTAG_MISMATCH` says which is, so a typo resets nothing); the answer `{"name", "pin"}` is shown to the
   player only, and only the new PIN's hash is kept. The old PIN stops working and its sign-ins end; its wrong tries
   no longer hold the new one back. One reset per Discord account every 30 minutes (`429 PIN_RESET_WAIT`,
-  `retryAfter`). A gamertag not tied yet still needs the operator (`server admin reset-pin`).
+  `retryAfter`). A gamertag not tied yet still needs the operator (`identity-server admin reset-pin`).
 - **A gamertag can be made in the Discord server, tied at once.** The bot's account wizard asks
   `GET /identity/v1/discord/account?discordId=` what to show a member: `name` (their gamertag, or null), `banned`, and as
   Unix seconds `createAfter`, `resetAfter`, `renameAfter` and `tieFrom` (null when they may now), and
@@ -226,7 +171,7 @@ below), which is off until `oauth_client_id` is set.
   within the mods' 200 characters; `required_message` replaces that text (at most 200 characters). A game server with remote identity relays it as is, so released mods show it.
 - **Bans follow the Discord account:** a name ban records the gamertag's Discord id (`bans.discord_id`); that account
   then ties no other gamertag, even after the banned profile is gone, until the ban is lifted. A gamertag whose Discord
-  account is banned is refused even while not `required`. `server admin unlink-discord <name>` unties a gamertag.
+  account is banned is refused even while not `required`. `identity-server admin unlink-discord <name>` unties a gamertag.
 - `required = false` is the grace period: links are taken and bans follow them, but untied gamertags still play.
   Switching it on is a restart.
 - **Avatars in friends lists.** The bot sends Discord accounts' avatars, `POST /identity/v1/discord/avatars
@@ -238,9 +183,9 @@ below), which is off until `oauth_client_id` is set.
   (`/avatars/<id>/<hash>.png?size=64`, `/guilds/<guild>/users/<id>/avatars/<hash>.png?size=64`, or
   `/embed/avatars/<n>.png`), at most 143 characters. Requests carry none, and neither does `/friends/names` (game
   servers). A change wakes the long poll. The mod loads the picture from that address, with no bearer, and keeps it
-  by its URL (mod-core: `SeatApiFriend.avatar_url`, kept only when it is that CDN or an address of the next point). A
+  by its URL (clients keep it only when it is that CDN or an address of the next point). A
   friend not tied has none: show initials. The signed-in player's own avatar comes at the top of the same answer as `myAvatarUrl` (its own key, so a
-  friend's `avatarUrl` is never taken for it; mod-core `SeatApiFriends.my_avatar_url`), absent when not tied.
+  friend's `avatarUrl` is never taken for it), absent when not tied.
 - **Pictures that name nobody.** Discord's addresses hold the player's Discord id, so a game signed in as an app (a play
   key) never gets one: each `avatarUrl` it is told, in the sign-in, `/friends` and `/players`, is
   `{public_url}/identity/v1/pictures/<32 hex digits>.png`. The name is random (`profiles.picture`), a new one whenever the
@@ -738,8 +683,8 @@ anyone else, as presence is for friends), `friendsVisibility` and `friends` (nul
 themselves; the owner's own list carries each friend's state and game). `PUT /players/me/friends-visibility
 {"friendsVisibility": "everyone"|"members"|"me"}` sets who sees the list; it is the player's, kept with the profile
 (default "members"), and a website reads and sets the same choice through `/web/profile` and `POST
-/web/friends-visibility` (the bot's token, by Discord account). In the mod core: `seatapi_player` and
-`seatapi_friends_visibility`. A game server that forwards its account routes to the Identity Provider forwards these
+/web/friends-visibility` (the bot's token, by Discord account).
+A game server that forwards its account routes to the Identity Provider forwards these
 too. Leaderboards are not here: they are each game's.
 
 ## Renaming and deleting accounts
@@ -782,114 +727,45 @@ server. What it then shows (boards, records, profile stats) is read from those f
   `max_bytes` (default 5 MiB) after gzip is undone (`413`). A refused upload spends no gap.
 - **Kept:** `<dir>/<game>/<server>.json`, replaced whole (written beside, then renamed). Servers' files are never mixed.
 - What a snapshot holds is each game's own format; the Identity Provider checks only that it is a JSON object.
-## Compatibility
 
-- **Local identity is the default** and behaves exactly as today: the same `/seat/v1/profiles`, `/presence`,
-  `/friends`, `/invites` and `/reports` routes, the same database. A self-hosted server changes nothing.
-- **Released mods** (MKWMP 1.9.x) send a name and PIN to the seat server. A server with remote identity keeps those
-  routes and forwards them to its Identity Provider (register, sign-in, friends), so released mods keep working on
-  Infinity Official. The forwarding goes away once those mod versions are gone.
-- **A server on another machine than its Identity Provider** forwards those released mods' calls from its own address,
-  because the Identity Provider believes a forwarded player address only from its own machine. All its released-mod
-  players then share one address's limits (5 registrations an hour). Mods that know Identity Providers call it
-  directly and aren't affected.
-- **The Beholder** already carries `identity` (InfinityMP/beholder f7f2af0, live).
+## The calls
 
-## How the official MKWMP server moved (2026-12-10)
+`identity-server serve [config/identity.toml]` serves these under `/identity/v1`:
 
-1. The Identity Provider started empty: the old accounts were not imported. The mods register a saved name again on their
-   own (above); reserved names are made with `server admin register`.
-   If accounts are ever imported, do it **once**, before the Identity Provider opens to players: the account ids are made
-   the first time it opens the database, and a second import would give every player a new `uid`. The tables are those of
-   a server with local identity; take the copy with SQLite's backup API (the WAL holds the most recent data).
-2. The MKWMP server got `[identity]` and nothing else in its config changed. It kept its announce key
-   (`beholder-ed25519.key`), so the Beholder refreshed the listing instead of adding a second one, and its `registry.db`,
-   now used only for that server's own bans (the old accounts are still in it).
-3. The StarFoxMP server started on remote identity from day one: no second registry, no name clashes.
+- the accounts: `profiles`, `presence`, `privacy`, `friends`, `invites`, `reports` and their admin calls (`identity-server admin ...`);
+- `GET admin/stats` `{"registered", "online", "playing", "games": {id: {"playing", "initials"}}, "otherGames"}`:
+  counts for a public status page, with one or two initials of each gamertag playing, never a name. Loopback only,
+  with its own token (`[identity] stats_token_file`), which opens nothing else;
+- `PUT|DELETE presence/activity` `{"game", "server", "joinable"}`: what the player plays and where; friends see
+  `"state": "playing"` with those three fields, and `"gameName"` when the Identity
+  Provider's `[games]` table names that game (`starblazer = "Star Blazer"`): the operator's name, never the player's.
+  A new game is named there, with no update of the other games' mods;
+- `POST tokens {"aud", "game", "appKey"}` (bearer: the launcher's presence token; `game` and `appKey` optional): an identity token for that
+  server (`identity-token`);
+- `GET|POST play-keys`, `DELETE play-keys/:id`: see "Keys that only play";
+- `GET apps`, `GET apps/:id/image`: the registered games, see "Apps";
+- `GET keys`: `{"issuer", "keys": [{"kid", "publicKey"}], "gameAliases"}`, what servers check tokens with;
+- `GET friends/names` (bearer: an identity token): `{"name", "uid", "friends": [...], "friendAccounts": [...]}`;
+- `POST seats/friends {"token", "among"}`: which of a server's players are friends;
+- `POST accounts/gone {"accounts": [uid, …]}` (at most 400; 60 a minute per address): `{"gone": [uid, …]}`, those no
+  account has any more. Whoever keeps something about its players asks now and then, and deletes theirs too;
+- `POST seats/check {"aud", "tokens"}` (at most 32 tokens, all for `aud`; 30 a minute per address):
+  `{"gone": [{"index", "name", "reason"}], "unread": [index]}`, see "How a game server uses the Identity Provider";
+- `GET status`: `{"kind": "identity", "name", "issuer", "version", "tokenTtlSecs", "privacy"}`, and `site` where games are
+  registered.
 
-## Building it, in order
+A game server with accounts of its own can build on the crate `identity` and serve the same accounts under a prefix of its own
+(`identity::http::router`). It says whose they are, which release it is and which prefix its variables have with
+`identity::program::install`; the program here takes `[identity] name`, its own version and `IDENTITY_LOG_REQUESTS`.
 
-1. **Split the code, nothing visible changes.** *Done.* A new crate `identity` takes `registry`, `names`, `presence`,
-   `privacy`, friends, invitations and reports out of `seat`. The `seat` server embeds it for local identity, serving
-   the same routes. Every existing test passes unchanged.
-2. **The Identity Provider program:** *Done.* `identity-server serve [config/identity.toml]` (or `server identity`, in a game server's program, which then speaks to players under the
-   game's name, tells the game's version and reads `<GAME>_LOG_REQUESTS`; its own program has `[identity] name`, its own version and `IDENTITY_LOG_REQUESTS`) serves under `/identity/v1`:
-   - the accounts, as a seat server serves them under `/seat/v1`: `profiles`, `presence`, `privacy`, `friends`,
-     `invites`, `reports` and their admin calls (`identity-server admin ...`);
-   - `GET admin/stats` `{"registered", "online", "playing", "games": {id: {"playing", "initials"}}, "otherGames"}`:
-     counts for a public status page, with one or two initials of each gamertag playing, never a name. Loopback only,
-     with its own token (`[identity] stats_token_file`), which opens nothing else;
-   - `PUT|DELETE presence/activity` `{"game", "server", "joinable"}`: what the player plays and where; friends see
-     `"state": "playing"` with those three fields (a seat server serves it too), and `"gameName"` when the Identity
-     Provider's `[games]` table names that game (`starfoxmp = "SpaceAnimalsMP"`): the operator's name, never the player's.
-     A new game is named there, with no update of the other games' mods;
-   - `POST tokens {"aud", "game", "appKey"}` (bearer: the launcher's presence token; `game` and `appKey` optional): an identity token for that
-     server (`identity::token`, prefix `nplnid1`);
-   - `GET|POST play-keys`, `DELETE play-keys/:id`: see "Keys that only play";
-   - `GET apps`, `GET apps/:id/image`: the registered games, see "Apps";
-   - `GET keys`: `{"issuer", "keys": [{"kid", "publicKey"}], "gameAliases"}`, what servers check tokens with;
-   - `GET friends/names` (bearer: an identity token): `{"name", "uid", "friends": [...], "friendAccounts": [...]}`;
-   - `POST seats/friends {"token", "among"}`: which of a server's players are friends;
-   - `POST accounts/gone {"accounts": [uid, …]}` (at most 400; 60 a minute per address): `{"gone": [uid, …]}`, those no
-     account has any more. Whoever keeps something about its players asks now and then, and deletes theirs too;
-   - `POST seats/check {"aud", "tokens"}` (at most 32 tokens, all for `aud`; 30 a minute per address):
-     `{"gone": [{"index", "name", "reason"}], "unread": [index]}`, see "How a game server uses the Identity Provider";
-   - `GET status`: `{"kind": "identity", "name", "issuer", "version", "tokenTtlSecs", "privacy"}`, and `site` where games are
-     registered.
-3. **Remote identity in `seat`:** *Done* (`seat::remote`, `config/server.toml` `[identity]`).
-   - `[identity] url` (the issuer) and `internal_url` (where the server calls it: `http://127.0.0.1:7999` on the same
-     machine, so the Identity Provider's per-address limits see each player's address, which the server forwards).
-     The server's audience is `[announce] endpoint`. Keys and the privacy policy are fetched at start, every 5
-     minutes, and when a token names an unknown key (at most every 30 s).
-   - `[identity] also_accept`: other addresses of this server whose tokens it takes too. A server that moves to another
-     address lists the old one here while players still have it in their settings; it announces only its endpoint. List
-     only addresses that are this server's: a token for an address someone else runs could be replayed here. An
-     Identity Provider with `[token] audiences` needs both.
-   - `[identity] also_issuer`: the Identity Provider's other public URLs, whose tokens the server takes too (same keys,
-     another issuer name). To move an Identity Provider to a new URL: (1) every server gets `url` = the new one and
-     `also_issuer` = the old one (it takes either; its status and announcement name the new one, which mods follow;
-     mods from npln a566c7b on keep their saved accounts, `store.c` kSameIdp); (2) the Identity Provider gets
-     `public_url` = the new one and its own `[identity] also_issuer` = the old one, so the tokens of players seated
-     before the move still pass the seat check. (1) comes first: a server that knows only the old name refuses the
-     Identity Provider once it signs as the new one. Keep both names served while
-     older mods ask the old one.
-   - `POST /seat/v1/sessions {"identityToken"}`; this server's bans still apply. A server with local identity answers
-     400 `IDENTITY_LOCAL`.
-   - Either body may carry `"modVersion"` (the mod's release, `seatapi_set_mod_version`). With a minimum (`[seats]
-     min_mod_version`; `latest_mod_url`, a GitHub "latest release" URL read every 10 minutes: only the newest release
-     plays online; the server's own release, when its program called `seat::modver::deny_mods_older_than_server`), an
-     older mod, or one that sends none, is refused 403 `UPDATE_REQUIRED` (`allow_dev_mods`: "dev" is let in), and `GET
-     /seat/v1/status` names the minimum as `minModVersion` (the mod's D6 check, `online/update.h`).
-   - Friends: read with the token at the seat, and again (at most once a minute) when the mod brings a fresh one:
-     `PUT /seat/v1/sessions/:id/identity {"identityToken"}` (bearer: the session key; 204; a token for another
-     player is 401 `TOKEN_INVALID`). A route rather than a header: the mod's HTTP client sends no custom headers.
-     The lobby roster gives them.
-   - Released launchers: `{name, pin}` seats are signed in at the Identity Provider for a token (its refusals, such as
-     `PIN_WRONG`, `BANNED` or `PRIVACY_REQUIRED`, are relayed); `/privacy` and the account routes
-     (`identity::http::PUBLIC_PATHS`) are forwarded. Their seats' friends are read only at the seat: they send no
-     fresh token.
-   - `/seat/v1/status` has `"identity": "<url>"` and the Identity Provider's privacy version; the v2 announcement
-     carries `identity`. The admin routes stay the server's own (its bans).
-   - `server host --identity <url>` (or the product's `_IDENTITY` variable) sets this up for a self-hosted server;
-     `--identity none` goes back to its own accounts. Tokens are addressed to `--endpoint` (by default
-     `http://<public ip>:<seat port>`), so players must add the server by exactly that address: another host name, a LAN
-     address or 127.0.0.1 gets 401 `TOKEN_INVALID`.
-   - Not built: forwarding the lobby's bans to the Identity Provider (above).
-4. **mod-core:** *Done* (the games call it next).
-   - The server's identity comes with it: from its Beholder listing (when it names one: a v1 Beholder has no such
-     field) and from its own status, which is authoritative both ways. Choosing a server writes server and
-     identity (`ONLINE_IDENTITY_KEY`); `servers_on_selected(base, identity)` and `account_set_server(server,
-     identity)` take both. The servers view shows each row's Identity Provider host and whether its accounts are
-     the ones in use (`same_accounts`).
-   - The **accounts address** (`seatapi_accounts_base`): the Identity Provider's base tagged `#identity`, or the
-     server's own base. Every account call (register, sign-in, delete, consent, friends, presence, the policy) takes
-     it unchanged; seatapi sends a tagged address's `/seat/v1/...` routes to `/identity/v1/...`.
-     `online_core_accounts` and `OnlineSnapshot.accounts` give the one in use.
-   - Profiles are kept per identity origin (`acct.<key>` of the accounts address): servers naming the same Identity
-     Provider share one, with nothing asked again. A server that kept its own accounts and names an Identity
-     Provider now carries its profile over the first time, and registers it there if the name is free.
-   - A seat: `seatapi_join_account(server, accounts, name, pin)` (a token with `aud` the server, then
-     `{identityToken}`; `{name, pin}` for a server with its own accounts); `seatapi_session_identity` brings a fresh
-     token; `seatapi_activity` tells what the player plays.
-5. **Deploy on one VM:** *Done*, one process each for the Identity Provider, every seat server and every lobby, and the
-   Beholder beside them. Not built: `server host` able to set up all three.
+## Moving an Identity Provider to another address
+
+1. Every server that trusts it takes tokens of both names, the new and the old one. This comes first: a server that knows only the old
+   name refuses the Identity Provider once it signs as the new one.
+2. The Identity Provider gets `public_url` = the new one and `[identity] also_issuer` = the old one, so the tokens of players who came in
+   before the move still pass the check of who still plays.
+3. Both names stay served for as long as older games ask the old one.
+
+If accounts are ever brought over from another database, do it **once**, before it opens to players: the account ids are made the first
+time it opens the file, and a second time would give every player a new `uid`. The tables are those of a game server that kept its own
+accounts; take the copy with SQLite's backup API (the WAL holds the most recent data).

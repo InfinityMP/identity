@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! What a game is given to sign its player in with: a key that plays that game, and can't be used to take the account
 //! away from its player. And, beside it, the changes to an account that are made in the Discord server alone.
@@ -51,8 +51,8 @@ fn idp(only_there: bool, change: impl FnOnce(Provider) -> Provider) -> Idp {
         ..DiscordLinks::default()
     };
     let accounts = Accounts::new(Registry::open(None, &[], 365).unwrap(), None, Arc::new(|| NOW_MS), Arc::new(NoSeats))
-        .with_games([("starfoxmp", "Star Fox"), ("mkwmp", "MKW")].map(|(k, v)| (k.into(), v.into())).into())
-        .with_game_aliases([("spaceanimalsmp".to_string(), "starfoxmp".to_string())].into())
+        .with_games([("starblazer", "Star Blazer"), ("moonracer", "Moon Racer")].map(|(k, v)| (k.into(), v.into())).into())
+        .with_game_aliases([("starblazermp".to_string(), "starblazer".to_string())].into())
         .with_stats_token(Some(STATS.into()))
         .with_discord(Some(Arc::new(links)));
     let provider = change(Provider::new(accounts.clone(), issuer(), "Infinity Official"));
@@ -115,27 +115,27 @@ async fn a_play_key_plays_its_game() {
     i.befriend("Ana", "Bia");
     let launcher = i.sign_in("Ana", &key).await.unwrap();
     // Asked for by the game's other id: one game.
-    let (id, play) = i.play_key(&launcher, "spaceanimalsmp").await;
+    let (id, play) = i.play_key(&launcher, "starblazermp").await;
     // What every released game takes for a device key: "d.", 8 hex digits, ".", 32 hex digits.
     let hex = |t: &str| t.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let parts: Vec<&str> = play.split('.').collect();
     assert!(matches!(parts[..], ["d", a, b] if a == id && a.len() == 8 && b.len() == 32 && hex(a) && hex(b)), "{play}");
 
     let (st, r) = i.call("POST", "/presence", "", json!({"name": "ana", "pin": play})).await;
-    assert_eq!((st, &r["name"], &r["onlyGame"], &r["uid"]), (StatusCode::OK, &json!("Ana"), &json!("starfoxmp"), &json!(i.uid("Ana"))), "{r}");
+    assert_eq!((st, &r["name"], &r["onlyGame"], &r["uid"]), (StatusCode::OK, &json!("Ana"), &json!("starblazer"), &json!(i.uid("Ana"))), "{r}");
     let game = r["token"].as_str().unwrap();
     // A pass says which game it is for, whether or not the game thought of it, and no other game's server takes it.
-    for body in [json!({"aud": SF}), json!({"aud": SF, "game": "starfoxmp"}), json!({"aud": SF, "game": "spaceanimalsmp"})] {
+    for body in [json!({"aud": SF}), json!({"aud": SF, "game": "starblazer"}), json!({"aud": SF, "game": "starblazermp"})] {
         let (st, r) = i.call("POST", "/tokens", game, body).await;
         assert_eq!(st, StatusCode::OK, "{r}");
         let claims = issuer().verifier().verify(r["token"].as_str().unwrap(), Some(SF), NOW).unwrap();
-        assert_eq!((claims.uid, claims.game.as_deref()), (Some(i.uid("Ana")), Some("starfoxmp")));
+        assert_eq!((claims.uid, claims.game.as_deref()), (Some(i.uid("Ana")), Some("starblazer")));
     }
     let (st, r) = i.call("GET", "/friends", game, Value::Null).await;
     assert_eq!((st, &r["friends"][0]["name"]), (StatusCode::OK, &json!("Bia")));
-    let (st, _) = i.call("PUT", "/presence/activity", game, json!({"game": "spaceanimalsmp", "server": SF})).await;
+    let (st, _) = i.call("PUT", "/presence/activity", game, json!({"game": "starblazermp", "server": SF})).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    let (st, r) = i.call("POST", "/invites", game, json!({"data": "01", "game": "starfoxmp"})).await;
+    let (st, r) = i.call("POST", "/invites", game, json!({"data": "01", "game": "starblazer"})).await;
     assert_eq!((st, &r["sent"]), (StatusCode::OK, &json!(["Bia"])));
     // The launcher's own sign-in goes on beside it.
     assert_eq!(i.call("GET", "/friends", &launcher, Value::Null).await.0, StatusCode::OK);
@@ -151,12 +151,12 @@ async fn one_play_key_plays_every_game() {
     let (st, r) = i.call("POST", "/presence", "", json!({"name": "Ana", "pin": play})).await;
     assert_eq!((st, &r["onlyPlays"], &r["onlyGame"]), (StatusCode::OK, &json!(true), &Value::Null), "{r}");
     let games = r["token"].as_str().unwrap();
-    for game in [None, Some("starfoxmp"), Some("mkwmp")] {
+    for game in [None, Some("starblazer"), Some("moonracer")] {
         let (st, r) = i.call("POST", "/tokens", games, json!({"aud": SF, "game": game})).await;
         assert_eq!(st, StatusCode::OK, "{r}");
         assert_eq!(issuer().verifier().verify(r["token"].as_str().unwrap(), Some(SF), NOW).unwrap().game.as_deref(), game);
     }
-    for game in ["starfoxmp", "mkwmp"] {
+    for game in ["starblazer", "moonracer"] {
         let (st, r) = i.call("PUT", "/presence/activity", games, json!({"game": game, "server": SF})).await;
         assert_eq!(st, StatusCode::NO_CONTENT, "{r}");
     }
@@ -178,8 +178,8 @@ async fn a_play_key_changes_nothing_of_the_account() {
     i.befriend("Ana", "Bia");
     let launcher = i.sign_in("Ana", &key).await.unwrap();
     let device = i.call("GET", "/devices", &launcher, Value::Null).await.1["devices"][0]["id"].as_str().unwrap().to_string();
-    let (_, play) = i.play_key(&launcher, "starfoxmp").await;
-    let (other, _) = i.play_key(&launcher, "mkwmp").await;
+    let (_, play) = i.play_key(&launcher, "starblazer").await;
+    let (other, _) = i.play_key(&launcher, "moonracer").await;
     let (_, every) = i.play_key(&launcher, "").await;
     let game = i.sign_in("Ana", &play).await.unwrap();
     let none = Value::Null;
@@ -191,7 +191,7 @@ async fn a_play_key_changes_nothing_of_the_account() {
             ("PUT", "/players/me/friends-visibility".into(), signed_in.clone(), json!({"friendsVisibility": "everyone"})),
             ("GET", "/devices".into(), signed_in.clone(), none.clone()),
             ("DELETE", format!("/devices/{device}"), signed_in.clone(), none.clone()),
-            ("POST", "/play-keys".into(), signed_in.clone(), json!({"game": "starfoxmp"})),
+            ("POST", "/play-keys".into(), signed_in.clone(), json!({"game": "starblazer"})),
             ("POST", "/play-keys".into(), signed_in.clone(), json!({})),
             ("GET", "/play-keys".into(), signed_in.clone(), none.clone()),
             ("DELETE", "/friends/Bia".into(), signed_in.clone(), none.clone()),
@@ -200,10 +200,10 @@ async fn a_play_key_changes_nothing_of_the_account() {
     }
     tries.extend([
         // another game's
-        ("POST", "/tokens".into(), game.clone(), json!({"aud": SF, "game": "mkwmp"})),
-        ("PUT", "/presence/activity".into(), game.clone(), json!({"game": "mkwmp", "server": SF})),
-        ("POST", "/invites".into(), game.clone(), json!({"data": "01", "game": "mkwmp"})),
-        ("GET", "/invites?game=mkwmp".into(), game, none),
+        ("POST", "/tokens".into(), game.clone(), json!({"aud": SF, "game": "moonracer"})),
+        ("PUT", "/presence/activity".into(), game.clone(), json!({"game": "moonracer", "server": SF})),
+        ("POST", "/invites".into(), game.clone(), json!({"data": "01", "game": "moonracer"})),
+        ("GET", "/invites?game=moonracer".into(), game, none),
     ]);
     for (method, path, bearer, body) in tries {
         let (st, r) = i.call(method, &path, &bearer, body).await;
@@ -228,7 +228,7 @@ async fn a_game_ends_no_friendship() {
     let i = idp(false, |p| p);
     let ((_, key), (_, bias)) = (i.player("Ana", ANA), i.player("Bia", BIA));
     let (ana, bia) = (i.sign_in("Ana", &key).await.unwrap(), i.sign_in("Bia", &bias).await.unwrap());
-    let (_, play) = i.play_key(&ana, "starfoxmp").await;
+    let (_, play) = i.play_key(&ana, "starblazer").await;
     let signed = i.call("POST", "/presence", "", json!({"name": "Ana", "pin": play})).await.1;
     assert_eq!(signed["keepsFriends"], true, "{signed}");
     assert!(i.call("POST", "/presence", "", json!({"name": "Ana", "pin": key})).await.1.get("keepsFriends").is_none());
@@ -257,7 +257,7 @@ async fn a_play_key_ends_with_what_made_it() {
     let i = idp(false, |p| p);
     let (pin, key) = i.player("Ana", ANA);
     let (by_key, by_pin) = (i.sign_in("Ana", &key).await.unwrap(), i.sign_in("Ana", &pin).await.unwrap());
-    let ((_, a), (b_id, b)) = (i.play_key(&by_key, "starfoxmp").await, i.play_key(&by_pin, "starfoxmp").await);
+    let ((_, a), (b_id, b)) = (i.play_key(&by_key, "starblazer").await, i.play_key(&by_pin, "starblazer").await);
     let (in_a, in_b) = (i.sign_in("Ana", &a).await.unwrap(), i.sign_in("Ana", &b).await.unwrap());
     let playing = async |t: &str| i.call("POST", "/tokens", t, json!({"aud": SF})).await.0 == StatusCode::OK;
     assert!(playing(&in_a).await && playing(&in_b).await);
@@ -273,7 +273,7 @@ async fn a_play_key_ends_with_what_made_it() {
     assert_eq!(i.sign_in("Ana", &a).await, Err("PIN_WRONG".into()));
     // A game that signs out ends its own key, and the launcher ends any.
     let launcher = i.sign_in("Ana", &new_pin).await.unwrap();
-    let ((c_id, c), (d_id, _)) = (i.play_key(&launcher, "starfoxmp").await, i.play_key(&launcher, "mkwmp").await);
+    let ((c_id, c), (d_id, _)) = (i.play_key(&launcher, "starblazer").await, i.play_key(&launcher, "moonracer").await);
     let in_c = i.sign_in("Ana", &c).await.unwrap();
     assert_eq!(i.call("DELETE", &format!("/play-keys/{c_id}"), &in_c, Value::Null).await.0, StatusCode::NO_CONTENT);
     assert!(!playing(&in_c).await);
@@ -366,14 +366,14 @@ async fn an_account_changes_on_the_site_alone() {
 
     // On the site: where Ana is signed in, by device and game.
     let by_pin = i.sign_in("Ana", &pin).await.unwrap();
-    i.play_key(&launcher, "starfoxmp").await;
-    i.play_key(&launcher, "mkwmp").await;
+    i.play_key(&launcher, "starblazer").await;
+    i.play_key(&launcher, "moonracer").await;
     let (_, on_pin) = i.play_key(&by_pin, "some-other-game").await;
     let devices = format!("/discord/devices?discordId={ANA}");
     let (st, r) = i.call("GET", &devices, BOT, Value::Null).await;
     let one = |key: &str, label: &str, at: u64, games: Value| json!({"id": id(key), "label": label, "created": at, "lastSeen": at, "games": games});
     let want = json!({"name": "Ana", "games": ["some-other-game"], "devices": [
-        one(&key, "Windows PC", NOW, json!(["MKW", "Star Fox"])), one(&deck, "Steam Deck", NOW - 5, json!([]))]});
+        one(&key, "Windows PC", NOW, json!(["Moon Racer", "Star Blazer"])), one(&deck, "Steam Deck", NOW - 5, json!([]))]});
     assert_eq!((st, r), (StatusCode::OK, want));
     // One signs out, then all; the PIN still signs in.
     let remove = "/discord/devices/remove";
@@ -419,7 +419,7 @@ async fn a_launcher_sees_invitations_without_taking_them() {
     let ((ana, _), (bia, _)) = (i.player("Ana", ANA), i.player("Bia", BIA));
     i.befriend("Ana", "Bia");
     let (ana, bia) = (i.sign_in("Ana", &ana).await.unwrap(), i.sign_in("Bia", &bia).await.unwrap());
-    for body in [json!({"data": "01", "game": "starfoxmp"}), json!({"data": "02", "game": "unnamed-game"}), json!({"data": "03"})] {
+    for body in [json!({"data": "01", "game": "starblazer"}), json!({"data": "02", "game": "unnamed-game"}), json!({"data": "03"})] {
         assert_eq!(i.call("POST", "/invites", &ana, body).await.0, StatusCode::OK);
     }
     // The friends list says when the latest came, so one that comes ends the wait for a change of it.
@@ -430,15 +430,15 @@ async fn a_launcher_sees_invitations_without_taking_them() {
         assert_eq!(st, StatusCode::OK, "{r}");
         r["invites"].clone()
     };
-    let star_fox = json!({"from": "Ana", "game": "starfoxmp", "gameName": "Star Fox", "at": NOW_MS});
-    let want = json!([star_fox, {"from": "Ana", "game": "unnamed-game", "gameName": null, "at": NOW_MS}]);
+    let star_blazer = json!({"from": "Ana", "game": "starblazer", "gameName": "Star Blazer", "at": NOW_MS});
+    let want = json!([star_blazer, {"from": "Ana", "game": "unnamed-game", "gameName": null, "at": NOW_MS}]);
     assert_eq!((waiting(&bia).await, waiting(&bia).await), (want.clone(), want), "they stay");
     assert_eq!(waiting(&ana).await, json!([]));
     // A game's own key shows it its own.
-    let (_, play) = i.play_key(&bia, "starfoxmp").await;
+    let (_, play) = i.play_key(&bia, "starblazer").await;
     let game = i.sign_in("Bia", &play).await.unwrap();
-    assert_eq!(waiting(&game).await, json!([star_fox]));
-    let (_, r) = i.call("GET", "/invites?game=starfoxmp", &game, Value::Null).await;
+    assert_eq!(waiting(&game).await, json!([star_blazer]));
+    let (_, r) = i.call("GET", "/invites?game=starblazer", &game, Value::Null).await;
     assert_eq!(r["invites"][0]["data"], "01");
     assert_eq!(waiting(&game).await, json!([]));
 }
@@ -484,12 +484,12 @@ async fn the_old_name_s_use_is_counted_for_the_operator() {
         (res.status(), serde_json::from_slice::<Value>(&res.into_body().collect().await.unwrap().to_bytes()).unwrap_or_default())
     };
     let away = "198.51.100.7:4000";
-    get(away, "id.example.org", "/keys", "mkwmp", "").await;
-    get(away, "id.example.org", "/status", "mkwmp", "").await;
+    get(away, "id.example.org", "/keys", "moonracer", "").await;
+    get(away, "id.example.org", "/status", "moonracer", "").await;
     get(away, "id.example.net", "/keys", "infinity-launcher/2.1.0", "").await;
     assert_eq!(get(away, "id.example.net", "/admin/usage", "x", STATS).await.0, StatusCode::FORBIDDEN, "from this machine only");
     assert_eq!(get("127.0.0.1:9", "127.0.0.1:7999", "/admin/usage", "x", "wrong").await.0, StatusCode::FORBIDDEN);
     let (st, r) = get("127.0.0.1:9", "127.0.0.1:7999", "/admin/usage", "x", STATS).await;
-    assert_eq!((st, &r["today"][OLD]), (StatusCode::OK, &json!({"mkwmp": 2})));
+    assert_eq!((st, &r["today"][OLD]), (StatusCode::OK, &json!({"moonracer": 2})));
     assert_eq!(r["today"][ISS]["infinity-launcher/2.1.0"], json!(1));
 }

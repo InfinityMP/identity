@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
-// Free software under the MIT license (rust/identity-token/LICENSE), unlike the rest of NobodyPlaysLonelyNow.
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
+// Free software under the MIT license (rust/identity-token/LICENSE), unlike the rest of this repository.
 //! Identity tokens: an Identity Provider's word that a player signed in, addressed to one game server.
 //!
 //!   nplnid1.<payload>.<sig>
 //!
 //! `payload` is base64url (no padding) of compact JSON [`Claims`]; `sig` is base64url (no padding) of the Ed25519
-//! signature over the ASCII bytes `nplnid1.<payload>`. The prefix is the same for every product: one Identity
+//! signature over the ASCII bytes `nplnid1.<payload>`. The prefix is the same for every network and game (and older than
+//! this repository's name): one Identity
 //! Provider serves every game of a network.
 //!
 //! `aud` is the public seat endpoint of the one server the token is for. A game server takes only tokens addressed to
@@ -14,7 +15,7 @@
 //! public keys (`GET /identity/v1/keys`) and never needs to call it while a player takes a seat.
 //!
 //! This crate does no I/O: fetching the keys, and asking again whether seated players still play
-//! (`POST /identity/v1/seats/check`), are the server's (`seat::remote` and `seat::recheck` do both).
+//! (`POST /identity/v1/seats/check`), are the server's.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
@@ -457,11 +458,11 @@ mod tests {
         assert_eq!(plain, i.sign("ana", "u1", "Ana", AUD, 1000));
         assert!(!String::from_utf8(B64.decode(plain.split('.').nth(1).unwrap()).unwrap()).unwrap().contains("game"));
         let read = |t: &str| i.verifier().verify(t, Some(AUD), 1000).unwrap();
-        assert!(read(&plain).for_game(&["starfoxmp"]).is_ok());
-        let t = i.issue(ISS, &Subject { game: Some("starfoxmp"), ..who }, 1000);
-        assert_eq!(read(&t).game.as_deref(), Some("starfoxmp"));
-        assert!(read(&t).for_game(&["star-fox", "starfoxmp"]).is_ok());
-        assert_eq!(read(&t).for_game(&["mkwmp"]), Err(TokenError::WrongGame));
+        assert!(read(&plain).for_game(&["starblazer"]).is_ok());
+        let t = i.issue(ISS, &Subject { game: Some("starblazer"), ..who }, 1000);
+        assert_eq!(read(&t).game.as_deref(), Some("starblazer"));
+        assert!(read(&t).for_game(&["star-blazer", "starblazer"]).is_ok());
+        assert_eq!(read(&t).for_game(&["moonracer"]), Err(TokenError::WrongGame));
         // The longest there can be still fits what servers take.
         let long = "a".repeat(16);
         let (aud, uid, game) = (format!("https://{}.example.net:65535", "a".repeat(174)), "f".repeat(32), "g".repeat(24));

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! The Identity Provider through its router: accounts, activity, tokens a game server checks with the published keys,
 //! friend names by token, consent.
@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const ISS: &str = "https://id.example.net";
-const MKW: &str = "https://play.example.net:8000";
+const MR: &str = "https://play.example.net:8000";
 const SF: &str = "https://play.example.net:8001";
 const NOW_MS: u64 = 1_800_000_000_000;
 
@@ -35,8 +35,8 @@ fn app_for(policy: Policy, audiences: Vec<String>) -> Router {
     let registry = Registry::open(None, &[], 30).unwrap();
     let accounts = Accounts::new(registry, None, Arc::new(|| NOW_MS), Arc::new(NoSeats))
         .with_privacy(policy)
-        .with_games([("starfoxmp", "Star Fox"), ("mkwmp", "MKW")].map(|(k, v)| (k.into(), v.into())).into())
-        .with_game_aliases([("spaceanimalsmp".to_string(), "starfoxmp".to_string())].into());
+        .with_games([("starblazer", "Star Blazer"), ("moonracer", "Moon Racer")].map(|(k, v)| (k.into(), v.into())).into())
+        .with_game_aliases([("starblazermp".to_string(), "starblazer".to_string())].into());
     let issuer = Issuer::new(ISS, "id1", SigningKey::from_bytes(&[7; 32]), 600);
     router(Provider::new(accounts, issuer, "Infinity Official").with_audiences(audiences))
         .layer(MockConnectInfo("198.51.100.7:4000".parse::<SocketAddr>().unwrap()))
@@ -87,13 +87,13 @@ async fn a_token_seats_its_player_at_one_server_and_lists_its_friends_there() {
     let (ana, bia) = (sign_up(&app, "Ana").await, sign_up(&app, "Bia").await);
     befriend(&app, &ana, &bia, "Bia", "Ana").await;
 
-    // Ana asks for a token for the StarFoxMP server.
+    // Ana asks for a token for the Star Blazer server.
     let (st, r) = call(&app, "POST", "/identity/v1/tokens", Some(&ana), Some(json!({"aud": SF}))).await;
     assert_eq!(st, StatusCode::OK, "{r}");
     assert_eq!((r["name"].as_str(), r["aud"].as_str(), r["expiresAt"].as_u64()), (Some("Ana"), Some(SF), Some(NOW_MS / 1000 + 600)));
     let token = r["token"].as_str().unwrap();
 
-    // The server checks it with the published keys: good for itself, not for the MKWMP server.
+    // The server checks it with the published keys: good for itself, not for the other one.
     let (_, keys) = call(&app, "GET", "/identity/v1/keys", None, None).await;
     let mut v = Verifier::new(keys["issuer"].as_str().unwrap());
     for k in keys["keys"].as_array().unwrap() {
@@ -102,9 +102,9 @@ async fn a_token_seats_its_player_at_one_server_and_lists_its_friends_there() {
     let claims = v.verify(token, Some(SF), NOW_MS / 1000).unwrap();
     assert_eq!((claims.sub.as_str(), claims.name.as_str()), ("ana", "Ana"));
     let ana_uid = claims.uid.unwrap();
-    let (_, r) = call(&app, "POST", "/identity/v1/tokens", Some(&bia), Some(json!({"aud": MKW}))).await;
-    let bia_uid = v.verify(r["token"].as_str().unwrap(), Some(MKW), NOW_MS / 1000).unwrap().uid.unwrap();
-    assert_eq!(v.verify(token, Some(MKW), NOW_MS / 1000), Err(TokenError::WrongAudience));
+    let (_, r) = call(&app, "POST", "/identity/v1/tokens", Some(&bia), Some(json!({"aud": MR}))).await;
+    let bia_uid = v.verify(r["token"].as_str().unwrap(), Some(MR), NOW_MS / 1000).unwrap().uid.unwrap();
+    assert_eq!(v.verify(token, Some(MR), NOW_MS / 1000), Err(TokenError::WrongAudience));
 
     // With the token, the server learns Ana's friends.
     let (st, r) = call(&app, "GET", "/identity/v1/friends/names", Some(token), None).await;
@@ -127,23 +127,23 @@ async fn friends_see_what_a_friend_plays_and_where() {
     befriend(&app, &ana, &bia, "Bia", "Ana").await;
 
     // A name the player sends is not taken.
-    let playing = json!({"game": "starfoxmp", "gameName": "Not Star Fox", "server": SF, "joinable": true});
+    let playing = json!({"game": "starblazer", "gameName": "Not Star Blazer", "server": SF, "joinable": true});
     assert_eq!(call(&app, "PUT", "/identity/v1/presence/activity", Some(&ana), Some(playing)).await.0, StatusCode::NO_CONTENT);
     let (_, r) = call(&app, "GET", "/identity/v1/friends", Some(&bia), None).await;
-    assert_eq!(r["friends"], json!([{"name": "Ana", "state": "playing", "game": "starfoxmp", "gameName": "Star Fox", "server": SF, "joinable": true}]));
+    assert_eq!(r["friends"], json!([{"name": "Ana", "state": "playing", "game": "starblazer", "gameName": "Star Blazer", "server": SF, "joinable": true}]));
 
     // A game the Identity Provider has no name for: its id alone.
-    let other = json!({"game": "forzamp", "server": SF});
+    let other = json!({"game": "roadtrip", "server": SF});
     assert_eq!(call(&app, "PUT", "/identity/v1/presence/activity", Some(&ana), Some(other)).await.0, StatusCode::NO_CONTENT);
     let (_, r) = call(&app, "GET", "/identity/v1/friends", Some(&bia), None).await;
-    assert_eq!(r["friends"], json!([{"name": "Ana", "state": "playing", "game": "forzamp", "server": SF, "joinable": false}]));
+    assert_eq!(r["friends"], json!([{"name": "Ana", "state": "playing", "game": "roadtrip", "server": SF, "joinable": false}]));
 
     // Back at the menu: online again.
     assert_eq!(call(&app, "DELETE", "/identity/v1/presence/activity", Some(&ana), None).await.0, StatusCode::NO_CONTENT);
     let (_, r) = call(&app, "GET", "/identity/v1/friends", Some(&bia), None).await;
     assert_eq!(r["friends"], json!([{"name": "Ana", "state": "online"}]));
 
-    let bad = json!({"game": "Star Fox", "server": SF});
+    let bad = json!({"game": "Star Blazer", "server": SF});
     let (st, r) = call(&app, "PUT", "/identity/v1/presence/activity", Some(&ana), Some(bad)).await;
     assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("ACTIVITY_INVALID")));
 }
@@ -160,7 +160,7 @@ async fn a_friend_who_changes_games_ends_the_wait_for_a_change() {
             assert_eq!(call(app, "PUT", "/identity/v1/presence/activity", Some(ana), Some(body)).await.0, StatusCode::NO_CONTENT);
         }
     };
-    play("starfoxmp", SF).await;
+    play("starblazer", SF).await;
     let (_, r) = call(&app, "GET", "/identity/v1/friends", Some(&bia), None).await;
     let uri = format!("/identity/v1/friends?since={}", r["cursor"]);
 
@@ -171,9 +171,9 @@ async fn a_friend_who_changes_games_ends_the_wait_for_a_change() {
     });
     tokio::time::sleep(std::time::Duration::from_millis(700)).await;
     assert!(!held.is_finished(), "nothing changed yet");
-    play("mkwmp", MKW).await;
+    play("moonracer", MR).await;
     let r = tokio::time::timeout(std::time::Duration::from_secs(5), held).await.expect("the change answers").unwrap();
-    assert_eq!((r["friends"][0]["game"].as_str(), r["friends"][0]["gameName"].as_str()), (Some("mkwmp"), Some("MKW")));
+    assert_eq!((r["friends"][0]["game"].as_str(), r["friends"][0]["gameName"].as_str()), (Some("moonracer"), Some("Moon Racer")));
 }
 
 /// A friend's invitation ends the wait too, once; one to somebody else does not.
@@ -189,7 +189,7 @@ async fn an_invitation_ends_the_wait_for_a_change() {
         tokio::spawn(async move { call(&app, "GET", &uri, Some(&bia), None).await.1 })
     };
     let invite = async |to: &str| {
-        let body = json!({"to": [to], "data": "01", "game": "starfoxmp"});
+        let body = json!({"to": [to], "data": "01", "game": "starblazer"});
         assert_eq!(call(&app, "POST", "/identity/v1/invites", Some(&ana), Some(body)).await.1, json!({"sent": [to]}));
     };
     let held = wait(r["cursor"].as_u64().unwrap());
@@ -224,16 +224,16 @@ async fn a_stranger_s_change_never_ends_the_wait() {
     });
     // strangers: a sign-in, a game, a friendship between them
     let (cid, dee) = (sign_up(&app, "Cid").await, sign_up(&app, "Dee").await);
-    let body = json!({"game": "starfoxmp", "server": SF});
+    let body = json!({"game": "starblazer", "server": SF});
     assert_eq!(call(&app, "PUT", "/identity/v1/presence/activity", Some(&cid), Some(body)).await.0, StatusCode::NO_CONTENT);
     befriend(&app, &cid, &dee, "Dee", "Cid").await;
     tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
     assert!(!held.is_finished(), "nothing of Bia's changed");
     // her friend plays: that answers
-    let body = json!({"game": "mkwmp", "server": MKW});
+    let body = json!({"game": "moonracer", "server": MR});
     assert_eq!(call(&app, "PUT", "/identity/v1/presence/activity", Some(&ana), Some(body)).await.0, StatusCode::NO_CONTENT);
     let r = tokio::time::timeout(std::time::Duration::from_secs(5), held).await.expect("the change answers").unwrap();
-    assert_eq!(r["friends"][0]["game"].as_str(), Some("mkwmp"));
+    assert_eq!(r["friends"][0]["game"].as_str(), Some("moonracer"));
     assert_ne!(r["cursor"].as_u64(), Some(cursor));
 }
 
@@ -245,7 +245,7 @@ async fn invitations_and_refused_requests_leave_add_a_friend_free() {
     let (ana, bia, cid) = (sign_up(&app, "Ana").await, sign_up(&app, "Bia").await, sign_up(&app, "Cid").await);
     befriend(&app, &ana, &bia, "Bia", "Ana").await;
     for i in 0..25 {
-        let (st, r) = call(&app, "POST", "/identity/v1/invites", Some(&ana), Some(json!({"data": "01", "game": "mkwmp"}))).await;
+        let (st, r) = call(&app, "POST", "/identity/v1/invites", Some(&ana), Some(json!({"data": "01", "game": "moonracer"}))).await;
         assert_eq!(st, StatusCode::OK, "invite {i}: {r}");
     }
     for i in 0..30 {
@@ -324,10 +324,10 @@ async fn an_invitation_waits_for_its_own_game() {
     befriend(&app, &ana, &bia, "Bia", "Ana").await;
     let send = |body: Value| call(&app, "POST", "/identity/v1/invites", Some(&ana), Some(body));
     for body in [
-        json!({"data": "01", "game": "starfoxmp"}),
-        json!({"data": "02", "game": "mkwmp"}),
+        json!({"data": "01", "game": "starblazer"}),
+        json!({"data": "02", "game": "moonracer"}),
         json!({"data": "03"}),
-        json!({"data": "04", "game": "starfoxmp"}), // replaces the first, not the other games'
+        json!({"data": "04", "game": "starblazer"}), // replaces the first, not the other games'
     ] {
         assert_eq!(send(body).await, (StatusCode::OK, json!({"sent": ["Bia"]})));
     }
@@ -339,12 +339,12 @@ async fn an_invitation_waits_for_its_own_game() {
             r["invites"].as_array().unwrap().iter().map(|i| i["data"].as_str().unwrap().to_string()).collect::<Vec<_>>()
         }
     };
-    assert_eq!(take("?game=starfoxmp").await, ["04"]);
-    assert_eq!(take("?game=starfoxmp").await, [""; 0], "given once");
+    assert_eq!(take("?game=starblazer").await, ["04"]);
+    assert_eq!(take("?game=starblazer").await, [""; 0], "given once");
     assert_eq!(take("").await, ["03"], "a client that names no game takes only those that name none");
-    assert_eq!(take("?game=mkwmp").await, ["02"]);
+    assert_eq!(take("?game=moonracer").await, ["02"]);
 
-    let (st, r) = send(json!({"data": "01", "game": "Star Fox"})).await;
+    let (st, r) = send(json!({"data": "01", "game": "Star Blazer"})).await;
     assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("GAME_INVALID")));
 }
 
@@ -354,18 +354,18 @@ async fn a_game_s_two_ids_are_one_game() {
     let (ana, bia) = (sign_up(&app, "Ana").await, sign_up(&app, "Bia").await);
     befriend(&app, &ana, &bia, "Bia", "Ana").await;
 
-    let playing = json!({"game": "spaceanimalsmp", "server": SF, "joinable": true});
+    let playing = json!({"game": "starblazermp", "server": SF, "joinable": true});
     assert_eq!(call(&app, "PUT", "/identity/v1/presence/activity", Some(&ana), Some(playing)).await.0, StatusCode::NO_CONTENT);
     let (_, r) = call(&app, "GET", "/identity/v1/friends", Some(&bia), None).await;
-    assert_eq!(r["friends"], json!([{"name": "Ana", "state": "playing", "game": "starfoxmp", "gameName": "Star Fox", "server": SF, "joinable": true}]));
+    assert_eq!(r["friends"], json!([{"name": "Ana", "state": "playing", "game": "starblazer", "gameName": "Star Blazer", "server": SF, "joinable": true}]));
 
     // sent under one id, taken under the other, both ways
-    for (sent, asked) in [("spaceanimalsmp", "starfoxmp"), ("starfoxmp", "spaceanimalsmp")] {
+    for (sent, asked) in [("starblazermp", "starblazer"), ("starblazer", "starblazermp")] {
         for data in ["01", "02"] {   // the second replaces the first
             let game = if data == "01" { asked } else { sent };
             assert_eq!(call(&app, "POST", "/identity/v1/invites", Some(&ana), Some(json!({"data": data, "game": game}))).await.0, StatusCode::OK);
         }
-        let (_, r) = call(&app, "GET", "/identity/v1/invites?game=mkwmp", Some(&bia), None).await;
+        let (_, r) = call(&app, "GET", "/identity/v1/invites?game=moonracer", Some(&bia), None).await;
         assert_eq!(r["invites"], json!([]));
         let (_, r) = call(&app, "GET", &format!("/identity/v1/invites?game={asked}"), Some(&bia), None).await;
         assert_eq!(r["invites"].as_array().unwrap().iter().map(|i| i["data"].as_str().unwrap()).collect::<Vec<_>>(), ["02"]);
@@ -387,9 +387,9 @@ async fn enforced_consent_comes_before_a_token() {
 
 #[tokio::test]
 async fn with_audiences_only_its_own_servers_get_tokens() {
-    let only = app_for(Policy::default(), vec![MKW.to_string(), SF.to_string()]);
+    let only = app_for(Policy::default(), vec![MR.to_string(), SF.to_string()]);
     let ana = sign_up(&only, "Ana").await;
-    for aud in [MKW, SF] {
+    for aud in [MR, SF] {
         let (st, r) = call(&only, "POST", "/identity/v1/tokens", Some(&ana), Some(json!({"aud": aud}))).await;
         assert_eq!((st, r["aud"].as_str()), (StatusCode::OK, Some(aud)));
     }
@@ -420,7 +420,7 @@ fn app_and_accounts(audiences: Vec<String>) -> (Router, Accounts) {
 /// Provider's) tells nothing.
 #[tokio::test]
 async fn a_server_learns_which_of_its_seated_players_no_longer_play() {
-    let (app, accounts) = app_and_accounts(vec![MKW.to_string(), SF.to_string()]);
+    let (app, accounts) = app_and_accounts(vec![MR.to_string(), SF.to_string()]);
     let mut tokens = vec![];
     let mut pins = vec![];
     for name in ["Ana", "Bia", "Cia"] {
@@ -428,18 +428,18 @@ async fn a_server_learns_which_of_its_seated_players_no_longer_play() {
         pins.push(r["pin"].clone());
         let (_, r) = call(&app, "POST", "/identity/v1/presence", None, Some(json!({"name": name, "pin": r["pin"]}))).await;
         let signed_in = r["token"].as_str().unwrap().to_string();
-        let (_, r) = call(&app, "POST", "/identity/v1/tokens", Some(&signed_in), Some(json!({"aud": MKW}))).await;
+        let (_, r) = call(&app, "POST", "/identity/v1/tokens", Some(&signed_in), Some(json!({"aud": MR}))).await;
         tokens.push(r["token"].as_str().unwrap().to_string());
     }
     let issuer = Issuer::new(ISS, "id1", SigningKey::from_bytes(&[7; 32]), 600);
-    let ana = issuer.verifier().verify(&tokens[0], Some(MKW), NOW_MS / 1000).unwrap();
+    let ana = issuer.verifier().verify(&tokens[0], Some(MR), NOW_MS / 1000).unwrap();
     // Ana's token from a day ago: long expired, still hers.
-    let old = issuer.sign(&ana.sub, ana.uid.as_deref().unwrap(), &ana.name, MKW, NOW_MS / 1000 - 86_400);
+    let old = issuer.sign(&ana.sub, ana.uid.as_deref().unwrap(), &ana.name, MR, NOW_MS / 1000 - 86_400);
     let for_sf = issuer.sign(&ana.sub, ana.uid.as_deref().unwrap(), &ana.name, SF, NOW_MS / 1000);
     accounts.apply_ban("Bia", None, "cheating", "").unwrap();
     assert_eq!(call(&app, "DELETE", "/identity/v1/profiles/Cia", None, Some(json!({"pin": pins[2]}))).await.0, StatusCode::NO_CONTENT);
 
-    let sent = json!({"aud": MKW, "tokens": [tokens[0], tokens[1], tokens[2], old, for_sf, "nplnid1.junk.junk"]});
+    let sent = json!({"aud": MR, "tokens": [tokens[0], tokens[1], tokens[2], old, for_sf, "nplnid1.junk.junk"]});
     let (st, r) = call(&app, "POST", "/identity/v1/seats/check", None, Some(sent)).await;
     assert_eq!(st, StatusCode::OK, "{r}");
     assert_eq!(
@@ -449,14 +449,14 @@ async fn a_server_learns_which_of_its_seated_players_no_longer_play() {
 
     // Unbanned: Bia plays again.
     accounts.registry().unban("Bia").unwrap();
-    let (_, r) = call(&app, "POST", "/identity/v1/seats/check", None, Some(json!({"aud": MKW, "tokens": [tokens[1]]}))).await;
+    let (_, r) = call(&app, "POST", "/identity/v1/seats/check", None, Some(json!({"aud": MR, "tokens": [tokens[1]]}))).await;
     assert_eq!(r["gone"], json!([]));
 
     // Only its own servers ask, and only so many at once.
     let (st, r) = call(&app, "POST", "/identity/v1/seats/check", None, Some(json!({"aud": "https://community.example.org:7000", "tokens": []}))).await;
     assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("AUDIENCE_NOT_ALLOWED")));
     let many = vec![tokens[0].clone(); identity::provider::MAX_SEAT_CHECK + 1];
-    let (st, r) = call(&app, "POST", "/identity/v1/seats/check", None, Some(json!({"aud": MKW, "tokens": many}))).await;
+    let (st, r) = call(&app, "POST", "/identity/v1/seats/check", None, Some(json!({"aud": MR, "tokens": many}))).await;
     assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("TOO_MANY_TOKENS")));
 }
 

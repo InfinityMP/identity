@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Copyright (C) 2026 anarqz and contributors. Part of NobodyPlaysLonelyNow: https://github.com/InfinityMP/NobodyPlaysLonelyNow
+// Copyright (C) 2026 anarqz and contributors. Part of Infinity's Identity: https://github.com/InfinityMP/identity
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! Registered profiles: a name belongs to whoever registered it, proven by a
-//! 6-digit PIN. The only state the seat server keeps across restarts, in one
+//! 6-digit PIN. The only state the server keeps across restarts, in one
 //! SQLite database (WAL, one row per profile). PINs are stored as Argon2id
 //! hashes; names unused for `expire_days` become free again, except reserved
 //! ones (claimed by the admin, never by the API).
@@ -1952,7 +1952,7 @@ mod tests {
     }
 
     fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("npln-registry-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("identity-registry-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -2232,7 +2232,7 @@ mod tests {
 
     #[test]
     fn a_1_2_0_database_gets_the_report_kind_column() {
-        let dir = std::env::temp_dir().join(format!("npln-kind-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("identity-kind-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("registry.db");
@@ -2455,7 +2455,7 @@ mod tests {
     /// version starts), never from when they were made, so nobody's gamertag goes the moment it is installed.
     #[test]
     fn untied_gamertags_of_an_older_database_count_from_the_upgrade() {
-        let dir = std::env::temp_dir().join(format!("npln-untied-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("identity-untied-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("identity.db");
@@ -2507,7 +2507,7 @@ mod tests {
         let pin = r.register("Ana", 1, false).unwrap();
         let device = r.add_device("Ana", "Windows PC", 1).unwrap();
         let cred = |name: &str, secret: &str| r.login_cred(name, secret, 1).map(|(_, cred)| cred);
-        let made = [&pin, &device].map(|s| r.add_play_key("Ana", &cred("Ana", s).unwrap(), Some("starfoxmp"), 1).unwrap().1);
+        let made = [&pin, &device].map(|s| r.add_play_key("Ana", &cred("Ana", s).unwrap(), Some("starblazer"), 1).unwrap().1);
         assert_eq!(r.login("Ana", &made[0], 1), Err(RegistryError::PlayKey), "it is not the player");
         r.rename("Ana", "Anna", 2).unwrap();
         assert!(made.iter().all(|k| cred("Anna", k).is_ok()));
@@ -2594,10 +2594,10 @@ mod tests {
         let r = Registry::open(None, &[], 0).unwrap();
         let pin = r.register("Ana", 1, false).unwrap();
         let (_, me) = r.login_cred("Ana", &pin, 1).unwrap();
-        let (_, other) = r.add_play_key("Ana", &me, Some("mkwmp"), 1).unwrap();
-        let keys: Vec<String> = (0..MAX_PLAY_KEYS_PER_GAME as u64).map(|n| r.add_play_key("Ana", &me, Some("starfoxmp"), 10 + n).unwrap().1).collect();
+        let (_, other) = r.add_play_key("Ana", &me, Some("moonracer"), 1).unwrap();
+        let keys: Vec<String> = (0..MAX_PLAY_KEYS_PER_GAME as u64).map(|n| r.add_play_key("Ana", &me, Some("starblazer"), 10 + n).unwrap().1).collect();
         assert!(r.login_cred("Ana", &keys[0], 100_000).is_ok(), "the first is used again");
-        let (_, new) = r.add_play_key("Ana", &me, Some("starfoxmp"), 100_001).unwrap();
+        let (_, new) = r.add_play_key("Ana", &me, Some("starblazer"), 100_001).unwrap();
         assert_eq!(r.play_keys("Ana").len(), MAX_PLAY_KEYS_PER_GAME + 1);
         for (key, stays) in [(&other, true), (&keys[0], true), (&keys[1], false), (&keys[2], true), (&new, true)] {
             assert_eq!(r.login_cred("Ana", key, 100_002).is_ok(), stays);
