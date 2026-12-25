@@ -1455,8 +1455,7 @@ async fn friend_accept(State(s): State<Accounts>, Path(name): Path<String>, h: H
 }
 
 /// Reject a request, cancel yours, or remove a friend (allowed without privacy consent: it only
-/// removes data). A game signed in with a play key removes no friend, and a paused launcher
-/// none either: `403 KEY_LIMITED`.
+/// removes data). A game signed in with a play key removes no friend: `403 KEY_LIMITED`.
 async fn friend_remove(State(s): State<Accounts>, Path(name): Path<String>, h: HeaderMap) -> Response {
     let (_, who) = match me(&s, &h) {
         Ok(x) => x,

@@ -282,7 +282,7 @@ struct PlayKeyBody {
 /// nothing to their account: `{"id", "key", "game"}`, the key shown once. It goes where a PIN goes. The launcher hands it
 /// over instead of the key it signed in with itself. One that its player signed in to on the network's site has a play key
 /// itself: it asks for one game each time (400 `GAME_INVALID` without) that is registered here (403 `APP_UNKNOWN`), and has
-/// one key for each, the last it asked for; 403 with an `APP_` code while it is paused. 403 `KEY_LIMITED` for anyone else
+/// one key for each, the last it asked for. 403 `KEY_LIMITED` for anyone else
 /// signed in with a play key. With `"testing": true` only whoever tests that game gets one (403 `APP_TEST_ONLY`).
 async fn play_key(State(s): State<Provider>, h: HeaderMap, Json(b): Json<PlayKeyBody>) -> Response {
     let a = &s.accounts;

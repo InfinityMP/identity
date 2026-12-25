@@ -129,7 +129,9 @@ pub struct ProgramCfg {
     /// As an app's: no app gets it.
     pub id: String,
     pub name: String,
-    /// `app_<id>_<24 hex digits>`, as in every copy of it. Public, like an app's.
+    /// `app_<id>_<24 hex digits>`, as in every copy of it. Public, like an app's: whoever shows it asks in its name. Empty for one that
+    /// players don't sign in to by the site: its id and its name are kept for it, and that is all.
+    #[serde(default)]
     pub key: String,
     #[serde(default)]
     pub description: String,

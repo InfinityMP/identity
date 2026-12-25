@@ -332,7 +332,9 @@ source = "https://git.example.net/launcher"
 image = "launcher.png"                                  # beside this file; square, 128 to 1024 pixels
 ```
 
-Their players sign in as they do to an app, and the site's page says that it is yours (`kind` is `program`, with no developer). They have no
+Their players sign in as they do to an app, and the site's page says that it is yours (`kind` is `program`, with no developer). The key is
+public, so a mod can ask for a sign-in in the program's name, and your site's word makes that worth trying: give a key only to a program that signs in by it, and let that page say plainly to say
+yes only in the program itself. Without `key` nobody can sign in to it, and its id and name are kept for it all the same. They have no
 developer, no approval, no pause and no servers, they are on no list, and nobody's app gets the id of one. To end one, take it out of
 the settings: the keys that players gave it play nothing from then on.
 

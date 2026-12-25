@@ -211,7 +211,7 @@ impl Apps {
             _ if !valid_id(&p.id) => return wrong("its id has 3 to 24 small letters and digits"),
             _ if self.program(&p.id).is_some() => return wrong("there are two"),
             _ if p.name.trim().is_empty() => return wrong("it needs a name"),
-            _ if secret.len() != 24 || !secret.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) => return wrong("its key is app_<id>_ and 24 hex digits"),
+            _ if !p.key.is_empty() && (secret.len() != 24 || !secret.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) => return wrong("its key is app_<id>_ and 24 hex digits"),
             _ if link(&p.source, "", MAX_LINK).is_err() => return wrong("its source is a link that starts with https://"),
             _ => {}
         }
@@ -251,7 +251,7 @@ impl Apps {
 
     /// The same by its key.
     pub(crate) fn of_key(&self, r: &Registry, key: &str) -> Done<App> {
-        self.programs.iter().find(|p| p.key == key).map_or_else(|| r.app_of_key(key), |p| Ok(p.face.clone()))
+        self.programs.iter().find(|p| !p.key.is_empty() && p.key == key).map_or_else(|| r.app_of_key(key), |p| Ok(p.face.clone()))
     }
 
     /// No app has the id of one of the programs: its players would sign in to the program.
@@ -1756,8 +1756,8 @@ fn launchers(a: &Accounts, name: &str, cred: &str) -> bool {
     Registry::game_of_cred(cred).is_none() && a.registry().app_of_cred(name, cred).is_some_and(|id| apps.program(&id).is_some())
 }
 
-/// Whether a sign-in bound to `cred` may end a friendship: the player's own, and that of a launcher they signed in to on the site,
-/// while it may do anything. A game's may not, or any mod could empty somebody's list for good.
+/// Whether a sign-in bound to `cred` may end a friendship: the player's own, and that of a program of the network's own that they signed
+/// in to on the site. A game's may not, or any mod could empty somebody's list for good.
 pub(crate) fn ends_friendships(a: &Accounts, name: &str, cred: &str) -> bool {
     !Registry::plays_only(cred) || launchers(a, name, cred)
 }

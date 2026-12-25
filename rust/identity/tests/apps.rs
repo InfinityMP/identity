@@ -666,6 +666,17 @@ async fn the_networks_own_programs_are_no_apps() {
     }
     assert_eq!(t.get("apps/dock/image", "").await.code(), "IMAGE_NOT_FOUND", "it has none here");
 
+    // One without a key keeps its id and its name, and nobody signs in to it.
+    let mut quiet = apps();
+    quiet.add_program(&config::ProgramCfg { id: "hub".into(), name: "Hub".into(), ..Default::default() }).unwrap();
+    let q = idp(Some(quiet), &[]);
+    for key in ["app_hub_", "app_hub_0123456789abcdef01234567"] {
+        assert_eq!(q.post("discord/oauth/begin", "", json!({"appKey": key})).await.code(), "APP_UNKNOWN", "{key}");
+    }
+    assert!(q.post("discord/oauth/begin", "", json!({"appKey": ""})).await.ok()["app"].is_null(), "that names no app, as a mod from before apps");
+    let make = async |id: &str, name: &str| q.site(DEV, "apps", json!({"id": id, "fields": {"name": name, "contact": "dev@example.net"}})).await.code();
+    assert_eq!((make("hub", "Pier").await.as_str(), make("pier", "hub").await.as_str()), ("APP_ID_TAKEN", "APP_NAME_TAKEN"));
+
     // Its settings are checked at start, and that no app has its id.
     assert!(apps().programs_are_free(&t.registry).is_ok());
     let mut late = apps();
