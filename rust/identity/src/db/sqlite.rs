@@ -259,12 +259,42 @@ pub(crate) const CROSSPLAY: &str = "
         windows TEXT NOT NULL,                    -- the name of the file for it, where * is the version; '': none
         linux   TEXT NOT NULL
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS app_manifests (    -- an infinity.json its developer sent, for releases that have none
+        app    TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+        text   TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        sent   INTEGER NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS app_icons (        -- its picture as the console gets it
         app    TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
         source TEXT NOT NULL,                     -- the hash of the picture it was made of
         hash   TEXT NOT NULL,                     -- '': none could be made
         bytes  BLOB NOT NULL
     ) WITHOUT ROWID;
+";
+
+/// API keys ([`crate::api_keys`]). They go with the account, and with its Discord account: whoever has either of them next gets none.
+pub(crate) const API_KEYS: &str = "
+    CREATE TABLE IF NOT EXISTS api_keys (
+        id      TEXT PRIMARY KEY,
+        uid     TEXT NOT NULL,                    -- whose apps it looks after
+        discord TEXT NOT NULL,                    -- the Discord account of that account when it was made
+        hash    TEXT NOT NULL,                    -- SHA-256 of the whole key
+        label   TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        used    INTEGER NOT NULL DEFAULT 0,       -- when it last was; 0: never
+        ended   INTEGER
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS api_keys_uid ON api_keys(uid);
+    CREATE TABLE IF NOT EXISTS app_history_keys ( -- the lines of the history that came with an API key
+        line INTEGER PRIMARY KEY,
+        key  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS app_history_keys_key ON app_history_keys(key);
+    CREATE TRIGGER IF NOT EXISTS api_keys_go_with_the_account AFTER DELETE ON profiles
+        BEGIN DELETE FROM api_keys WHERE uid = OLD.uid; END;
+    CREATE TRIGGER IF NOT EXISTS api_keys_go_with_the_discord_account AFTER UPDATE OF discord_id ON profiles
+        WHEN NEW.discord_id IS NOT OLD.discord_id BEGIN DELETE FROM api_keys WHERE uid = OLD.uid; END;
 ";
 
 impl Sqlite {
@@ -433,6 +463,7 @@ impl Sqlite {
             conn.execute_batch(SINCE_FORMS)?;
         }
         conn.execute_batch(CROSSPLAY)?;
+        conn.execute_batch(API_KEYS)?;
         Ok(Self(conn))
     }
 }

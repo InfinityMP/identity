@@ -33,6 +33,7 @@
 //! | seat checks        | ip         | 30 per minute  |
 //! | PIN resets (bot)   | Discord id | 1 per 30 min   |
 //! | the site's calls   | Discord id | 120 per minute |
+//! | with an API key    | account    | 700 per minute, whichever key |
 //! | apps' pictures     | ip         | 120 per minute |
 //! | seals sent         | ip         | 60 per minute  |
 //! | gamertags made (bot) | Discord id | 10 tries per hour; none for 30 min after deleting or untying one |
@@ -87,6 +88,9 @@ pub const PLAY_KEYS_PER_NAME: Limit = Limit { max: 60, window_ms: 3_600_000 };
 pub const LINK_PER_DISCORD: Limit = Limit { max: 10, window_ms: 3_600_000 };
 /// What the network's site asks for one person (`crate::site`).
 pub const SITE_PER_DISCORD: Limit = Limit { max: 120, window_ms: 60_000 };
+/// What an account's programs ask with its API keys (`crate::api_keys`): beside the row above, so they never keep their developer from
+/// the site. One call of a program is up to five here, and the site lets 60 and then one a second through.
+pub const API_KEYS_PER_ACCOUNT: Limit = Limit { max: 700, window_ms: 60_000 };
 /// A Discord account's PIN resets (only the resets that happen count): one, then 30 minutes.
 pub const PIN_RESET_PER_DISCORD: Limit = Limit { max: 1, window_ms: 30 * 60_000 };
 /// A Discord account's tries to make a gamertag through the bot (taken names count).

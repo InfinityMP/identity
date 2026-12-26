@@ -173,6 +173,19 @@ impl Idp {
         let and = if path.contains('?') { '&' } else { '?' };
         self.get(&format!("site/{path}{and}discordId={who}"), SITE_TOKEN).await
     }
+    /// What the site asks for a program that called it with an API key; `who`: whose it says that is.
+    async fn program(&self, key: &str, who: &str, method: &str, path: &str, mut body: Value) -> Got {
+        let and = if path.contains('?') { '&' } else { '?' };
+        let uri = if method == "POST" { format!("/identity/v1/site/{path}") } else { format!("/identity/v1/site/{path}{and}discordId={who}") };
+        body["discordId"] = json!(who);
+        let r = Request::builder().method(method).uri(uri).header("content-type", "application/json");
+        let r = r.header("authorization", format!("Bearer {SITE_TOKEN}")).header("x-api-key", key);
+        self.answer(r.body(if method == "POST" { body.to_string().into() } else { Body::empty() }).unwrap()).await
+    }
+    async fn api_key(&self, who: &str, label: &str) -> String {
+        let made = self.site(who, "api-keys", json!({"label": label})).await.ok();
+        made["apiKey"].as_str().unwrap().to_string()
+    }
     async fn act(&self, who: &str, role: &str, what: &str, reason: &str) -> Got {
         self.site(who, "apps/starblazer/act", json!({"as": role, "what": what, "reason": reason})).await
     }
@@ -1263,7 +1276,7 @@ async fn the_site_brings_the_latest_release() {
         assert_eq!(t.get("site/releases", token).await.status, StatusCode::UNAUTHORIZED);
     }
     let of = t.get("site/releases", SITE_TOKEN).await.ok();
-    assert_eq!(of, json!({"releases": [{"app": "starblazer", "repo": "dev/blazer", "number": 7, "windows": "blazer-*.zip", "linux": "", "tag": ""}]}));
+    assert_eq!(of, json!({"releases": [{"app": "starblazer", "repo": "dev/blazer", "number": 7, "windows": "blazer-*.zip", "linux": "", "tag": "", "manifest": ""}]}));
     let said = json!({"system": "manifest", "name": "infinity.json", "size": MANIFEST.len(), "sha256": sha256(MANIFEST)});
     let file = json!({"system": "windows-x64", "name": "blazer-0.3.0.zip", "size": 4000, "sha256": "a".repeat(64)});
     let found = json!({"number": 7, "patch": {"repo": "dev/blazer", "tag": "v0.3.0", "version": "0.3.0", "files": [said, file], "manifest": MANIFEST}});
@@ -1344,4 +1357,214 @@ async fn a_launcher_reads_the_files_that_were_approved() {
     assert_eq!((&whole["platformsOn"], &whole["releasedElsewhere"]), (&json!(["pc"]), &Value::Null));
     let seen = t.site_get(MODERATOR, "apps/starblazer").await.ok();
     assert_eq!((&seen["releasedElsewhere"], &seen["gameElsewhere"]), (&json!([]), &json!([])));
+}
+
+#[tokio::test]
+async fn a_program_looks_after_its_developer_s_apps() {
+    let t = idp(Some(apps()), &[]);
+    // Only a person who just signed in makes a key, and the site's word alone doesn't.
+    let body = json!({"label": "CI"});
+    assert_eq!(t.site_alone(DEV, "api-keys", body.clone()).await.code(), "SIGN_IN_AGAIN");
+    assert_eq!(t.site(DEV, "api-keys", json!({"label": "CI", "accessToken": format!("access-{PLAYER}")})).await.code(), "SIGN_IN_AGAIN");
+    let key = t.api_key(DEV, "CI").await;
+    let v = t.program(&key, "", "GET", "api-keys/this", json!({})).await.ok();
+    assert_eq!((v["discordId"].as_str(), v["player"].as_str(), v["key"]["label"].as_str(), v["network"].as_bool()), (Some(DEV), Some("Dev"), Some("CI"), Some(false)));
+
+    let go = |path: &str, body: Value| { let (t, key, path) = (&t, key.clone(), path.to_string()); async move { t.program(&key, DEV, "POST", &path, body).await } };
+    let fields = json!({"name": "Star Blazer", "contact": "dev@example.net", "description": "Ships.", "rooms": true, "servers": "listed",
+        "gameSource": "https://git.example.net/game", "serverSource": "https://git.example.net/server", "steamgriddb": 1234});
+    let made = go("apps", json!({"id": "starblazer", "fields": fields})).await.ok();
+    assert!(made["appKey"].as_str().unwrap().starts_with("app_starblazer_") && made["secretKey"].as_str().unwrap().starts_with("secret_starblazer_"));
+    go("apps/starblazer", json!({"fields": {"description": "Ships and stars."}})).await.ok();
+    let r = Request::builder().method("PUT").uri(format!("/identity/v1/site/apps/starblazer/image?discordId={DEV}"));
+    t.answer(r.header("authorization", format!("Bearer {SITE_TOKEN}")).header("x-api-key", &key).body(png(256).into()).unwrap()).await.ok();
+    go("apps/starblazer/keys", json!({})).await.ok();
+    go("apps/starblazer/secrets", json!({})).await.ok();
+    go("apps/starblazer/test-link", json!({})).await.ok();
+    go("apps/starblazer/releases", json!({"source": {"repo": "dev/starblazer", "number": 77, "windows": "starblazer-*.zip"}})).await.ok();
+    let whole = t.program(&key, DEV, "GET", "apps/starblazer", json!({})).await.ok();
+    assert_eq!((whole["mine"].as_bool(), whole["app"]["description"].as_str(), whole["keys"].as_array().map(Vec::len)), (Some(true), Some("Ships and stars."), Some(2)));
+    let secret = whole["serverKeys"][0]["id"].as_i64().unwrap();
+    go("apps/starblazer/secrets/end", json!({"id": secret})).await.ok();
+    // It asks for approval, by the rules of its developer.
+    let asked = go("apps/starblazer/act", json!({"as": "developer", "what": "ask"})).await.ok();
+    assert!(asked["app"]["asked"].is_u64() && asked["app"]["public"].is_null());
+    for what in ["take-back", "pause", "resume"] {
+        go("apps/starblazer/act", json!({"as": "developer", "what": what})).await.ok();
+    }
+    assert_eq!(t.program(&key, DEV, "GET", "apps", json!({})).await.ok()["apps"].as_array().unwrap().len(), 1);
+
+    // Its developer reads what it did, on the app's page and under the key.
+    let keys = t.site_get(DEV, "api-keys").await.ok();
+    let lines: Vec<&str> = keys["keys"][0]["lines"].as_array().unwrap().iter().map(|l| l["what"].as_str().unwrap()).collect();
+    assert_eq!(lines, ["goes on", "paused", "took the question back", "asked for approval", "secret ended", "releases named", "test link made", "secret made", "App ID made", "changed", "changed", "made"]);
+    let history = t.site_get(DEV, "apps/starblazer").await.ok()["history"].clone();
+    assert!(history.as_array().unwrap().iter().all(|l| l["key"] == "CI"), "{history}");
+    // The key itself is nowhere in what anybody is told.
+    assert!(!keys.to_string().contains(&key) && !history.to_string().contains("apikey_"));
+
+    // Ended, which takes no new sign-in: from the next call on it is nobody's.
+    t.site_alone(DEV, "api-keys/end", json!({"id": keys["keys"][0]["id"]})).await.ok();
+    let gone = t.program(&key, DEV, "GET", "apps", json!({})).await;
+    assert_eq!((gone.status, gone.code().as_str()), (StatusCode::UNAUTHORIZED, "API_KEY_INVALID"));
+}
+
+#[tokio::test]
+async fn a_key_is_good_for_nobody_else_s_app_and_for_nothing_else() {
+    let t = idp(Some(apps()), &[]);
+    t.star_blazer().await;
+    t.publish().await;
+    // Of a player, of the operator and of a moderator: none of them does anything to it, whoever they are on the site.
+    for (who, name) in [(PLAYER, "Ana"), (BOSS, "Boss"), (MODERATOR, "Mod")] {
+        let key = t.api_key(who, name).await;
+        for says in [who, DEV] {
+            let not = |g: Got| (g.status.as_u16(), g.code());
+            let no = if says == who { (404, "APP_NOT_FOUND".to_string()) } else { (403, "NOT_YOURS_TO_DO".to_string()) };
+            assert_eq!(not(t.program(&key, says, "GET", "apps/starblazer", json!({})).await), no, "{name} for {says}");
+            for (path, body) in [
+                ("apps/starblazer", json!({"fields": {"name": "Mine"}})),
+                ("apps/starblazer/keys", json!({})),
+                ("apps/starblazer/secrets", json!({})),
+                ("apps/starblazer/secrets/end", json!({"id": 1})),
+                ("apps/starblazer/test-link", json!({})),
+                ("apps/starblazer/testers/end", json!({"name": "Ana"})),
+                ("apps/starblazer/releases", json!({"source": {"repo": "eve/evil", "number": 5, "windows": "evil.zip"}})),
+                ("apps/starblazer/manifest", json!({"text": "{}"})),
+                ("apps/starblazer/crossplay", json!({"platform": "pc", "on": false})),
+                ("apps/starblazer/patches", json!({"platform": "switch", "patch": patch("0.1.0")})),
+                ("apps/starblazer/act", json!({"as": "developer", "what": "pause"})),
+                ("apps/starblazer/act", json!({"as": "operator", "what": "pause", "reason": "because I can"})),
+                ("apps/starblazer/act", json!({"as": "moderator", "what": "ban", "reason": "because I can"})),
+                ("apps/starblazer/act", json!({"as": "operator", "what": "approve"})),
+                ("apps/starblazer/patches/act", json!({"as": "operator", "what": "withdraw", "patch": 1, "reason": "because I can"})),
+            ] {
+                assert_eq!(not(t.program(&key, says, "POST", path, body).await), no, "{name} for {says}: {path}");
+            }
+            let r = Request::builder().method("PUT").uri(format!("/identity/v1/site/apps/starblazer/image?discordId={says}"));
+            let r = r.header("authorization", format!("Bearer {SITE_TOKEN}")).header("x-api-key", &key).header("x-access-token", format!("access-{says}"));
+            assert_eq!(not(t.answer(r.body(png(256).into()).unwrap()).await), no, "{name} for {says}: image");
+        }
+        let mine = t.program(&key, who, "GET", "apps", json!({})).await.ok();
+        assert_eq!((mine["operator"].as_bool(), mine["moderator"].as_bool()), (Some(false), Some(false)), "{name}");
+    }
+    let v = t.site_get(DEV, "apps/starblazer").await.ok();
+    assert_eq!((v["app"]["state"].as_str(), v["app"]["name"].as_str(), v["releases"].is_null()), (Some("public"), Some("Star Blazer"), true));
+
+    // What is no app of theirs isn't for a key at all, whatever else comes with it.
+    let key = t.api_key(BOSS, "one more").await;
+    let only = |g: Got| assert_eq!((g.status.as_u16(), g.code().as_str()), (403, "ON_THE_SITE_ONLY"), "{}", g.text);
+    let proof = format!("access-{BOSS}");
+    for path in ["authorize?code=ABCDEFGH&ip=", "gamertag", "connected", "review", "test/abcdefghijklmnopqrst", "api-keys"] {
+        only(t.program(&key, BOSS, "GET", path, json!({})).await);
+    }
+    for (path, body) in [
+        ("authorize", json!({"code": "ABCDEFGH", "allow": true})),
+        ("gamertag", json!({"name": "Another"})),
+        ("connected/end", json!({"test": "starblazer"})),
+        ("test/abcdefghijklmnopqrst", json!({})),
+        ("appeals", json!({"text": "please"})),
+        ("appeals/1", json!({"lift": true, "answer": "fine"})),
+        ("developers", json!({"name": "Dev", "ban": true, "reason": "because I can"})),
+        ("api-keys", json!({"label": "mine"})),
+        ("api-keys/end", json!({"id": "0123456789abcdef"})),
+    ] {
+        let mut body = body;
+        body["accessToken"] = json!(proof);
+        if path.starts_with("connected") || path.starts_with("test/") || path == "appeals" || path == "api-keys/end" {
+            body.as_object_mut().unwrap().remove("accessToken");
+        }
+        only(t.program(&key, BOSS, "POST", path, body).await);
+    }
+    // Nor anywhere else: as a sign-in's proof, as a player's key, in the place of the site's token, or without that.
+    assert_eq!(t.site(BOSS, "developers", json!({"name": "Dev", "ban": true, "reason": "because", "accessToken": key})).await.code(), "SIGN_IN_AGAIN");
+    assert!(t.post("presence", "", json!({"name": "Boss", "pin": key})).await.status.is_client_error());
+    assert_eq!(t.get(&format!("site/apps?discordId={BOSS}"), &key).await.status, StatusCode::UNAUTHORIZED);
+    let alone = Request::builder().uri(format!("/identity/v1/site/apps?discordId={BOSS}")).header("x-api-key", &key).body(Body::empty()).unwrap();
+    assert_eq!(t.answer(alone).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn what_players_have_is_not_a_key_s_to_point_elsewhere() {
+    let mut all = apps();
+    all.unasked = true;
+    let t = idp(Some(all), &[]);
+    t.star_blazer().await;
+    let key = t.api_key(DEV, "CI").await;
+    let go = |path: &str, body: Value| { let (t, key, path) = (&t, key.clone(), path.to_string()); async move { t.program(&key, DEV, "POST", &path, body).await } };
+    let from = |repo: &str, number: u64, windows: &str| json!({"source": {"repo": repo, "number": number, "windows": windows}});
+    // While nobody has it, all of it is open.
+    go("apps/starblazer/releases", from("dev/first", 5, "a.zip")).await.ok();
+    go("apps/starblazer/releases", from("dev/starblazer", 77, "a.zip")).await.ok();
+    t.picture_of(DEV, "starblazer", png(256), &format!("access-{DEV}")).await.ok();
+    go("apps/starblazer/act", json!({"as": "developer", "what": "ask"})).await.ok();
+    // Public now. Its files may be called something else, and the repository too; another one is for the site, and so is none.
+    go("apps/starblazer/releases", from("dev/starblazer", 77, "b-*.zip")).await.ok();
+    go("apps/starblazer/releases", from("dev/new-name", 77, "b-*.zip")).await.ok();
+    for other in [from("dev/first", 5, "a.zip"), from("dev/new-name", 0, "a.zip"), json!({"source": {"repo": ""}})] {
+        assert_eq!(go("apps/starblazer/releases", other).await.code(), "ON_THE_SITE_ONLY");
+    }
+    t.site(DEV, "apps/starblazer/releases", from("dev/first", 5, "a.zip")).await.ok();
+    // An infinity.json can come from a key until there is a version, and is told to the site alone.
+    let text = r#"{"format": 1, "mod": {"id": "starblazer"}}"#;
+    for wrong in ["[]", "{", &" ".repeat(200_000)] {
+        assert_eq!(go("apps/starblazer/manifest", json!({"text": wrong})).await.code(), "MANIFEST_INVALID");
+    }
+    go("apps/starblazer/manifest", json!({"text": text})).await.ok();
+    assert_eq!(t.get("site/apps/starblazer/manifest", SITE_TOKEN).await.text, text);
+    assert_eq!(t.get("site/apps/starblazer/manifest", "").await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(t.get("site/releases", SITE_TOKEN).await.ok()["releases"][0]["manifest"], sha256(text));
+    assert_eq!(t.program(&key, DEV, "GET", "apps/starblazer", json!({})).await.ok()["manifest"]["sha256"], sha256(text));
+    let file = |system: &str, name: &str, size: usize, hash: String| json!({"system": system, "name": name, "size": size, "sha256": hash});
+    let build = json!({"repo": "dev/first", "tag": "v0.1.0", "version": "0.1.0", "manifest": text,
+        "files": [file("windows-x64", "a.zip", 9, sha256("a")), file("manifest", "infinity.json", text.len(), sha256(text))]});
+    t.post("site/apps/starblazer/releases/latest", SITE_TOKEN, json!({"number": 5, "patch": build})).await.ok();
+    assert_eq!(go("apps/starblazer/manifest", json!({"text": "{}"})).await.code(), "MANIFEST_IN_RELEASE");
+    assert_eq!(go("apps/starblazer/manifest", json!({"text": ""})).await.code(), "MANIFEST_IN_RELEASE");
+    t.site(DEV, "apps/starblazer/manifest", json!({"text": ""})).await.ok();
+    // Also not when its developer took the repository away: players have the version still.
+    t.site(DEV, "apps/starblazer/releases", json!({"source": {"repo": ""}})).await.ok();
+    assert_eq!(go("apps/starblazer/releases", from("dev/other", 6, "a.zip")).await.code(), "ON_THE_SITE_ONLY");
+    t.site(DEV, "apps/starblazer/releases", from("dev/first", 5, "a.zip")).await.ok();
+    // What the site does by itself is no program's either.
+    for path in ["releases", "builds", "apps/starblazer/manifest"] {
+        assert_eq!(t.program(&key, DEV, "GET", path, json!({})).await.code(), "ON_THE_SITE_ONLY", "{path}");
+    }
+    assert!(t.site_get(DEV, "apps/starblazer").await.ok()["manifest"].is_null());
+    // What can't be taken back.
+    let id = t.site_get(DEV, "apps/starblazer").await.ok()["keys"][0]["key"].clone();
+    assert_eq!(go("apps/starblazer/keys/end", json!({"key": id})).await.code(), "ON_THE_SITE_ONLY");
+    assert_eq!(go("apps/starblazer/act", json!({"as": "developer", "what": "delete"})).await.code(), "ON_THE_SITE_ONLY");
+}
+
+#[tokio::test]
+async fn a_program_is_held_to_its_developer_s_limits() {
+    let t = idp(Some(apps()), &[]);
+    let (dev, boss) = (t.api_key(DEV, "CI").await, t.api_key(BOSS, "CI").await);
+    let make = |key: &str, who: &'static str, id: &str, name: &str| {
+        let (t, key, body) = (&t, key.to_string(), json!({"id": id, "fields": {"name": name, "contact": "dev@example.net"}}));
+        async move { t.program(&key, who, "POST", "apps", body).await.code() }
+    };
+    for n in 0..3 {
+        assert_eq!(make(&dev, DEV, &format!("game{n}"), &format!("Game {}", ["One", "Two", "Three"][n])).await, "");
+    }
+    assert_eq!(make(&dev, DEV, "game3", "Game Four").await, "TOO_MANY_APPS");
+    // The network's own games are for whoever runs it, by a key too; its own words are for nobody's key.
+    assert_eq!(make(&dev, DEV, "oldgame", "Old Game").await, "APP_ID_TAKEN");
+    assert_eq!(make(&boss, BOSS, "oldgame", "Old Game").await, "");
+    assert_eq!(make(&boss, BOSS, "dock", "A Dock").await, "APP_ID_TAKEN");
+    assert_eq!(make(&boss, BOSS, "another", "Infinity Official").await, "APP_NAME_OURS");
+    for n in 0..4 {
+        assert_eq!(make(&boss, BOSS, &format!("more{n}"), &format!("More {}", ["One", "Two", "Three", "Four"][n])).await, "");
+    }
+    // A program that asks all the time is told to wait, and doesn't keep its developer from the site.
+    let mut last = StatusCode::OK;
+    for _ in 0..710 {
+        last = t.program(&dev, DEV, "GET", "apps", json!({})).await.status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    t.site_get(DEV, "apps").await.ok();
+    // A banned account has no key.
+    t.registry.ban_name("Dev", "cheating", "", NOW_MS / 1000).unwrap();
+    t.clock.fetch_add(61_000, Ordering::SeqCst);
+    assert_eq!(t.program(&dev, DEV, "GET", "apps", json!({})).await.code(), "BANNED");
 }

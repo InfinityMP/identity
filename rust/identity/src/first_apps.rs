@@ -53,7 +53,7 @@ pub fn enter(r: &Registry, file: &FirstApps, now: u64) -> Result<Vec<String>, St
         return Ok(lines);
     }
     let discord = r.discord_of(&file.owner).ok_or_else(|| format!("{} is no gamertag tied to a Discord account", file.owner))?;
-    let by = Actor { uid: r.uid(&file.owner).unwrap_or_default(), discord, role: Role::Operator };
+    let by = Actor { uid: r.uid(&file.owner).unwrap_or_default(), discord, role: Role::Operator, key: None };
     let entered = r.apps_tx(|tx| {
         let mut entered = Vec::new();
         for (a, image) in &new {
@@ -183,11 +183,11 @@ mod tests {
         assert_eq!(later.enter(&r, 15).unwrap(), ["roomy: its releases are those of dev/roomy"]);
         let of = r.releases("roomy").unwrap().unwrap();
         assert_eq!((of.repo.as_str(), of.number, of.windows.as_str(), of.linux.as_str()), ("dev/roomy", 0, "roomy-*.zip", ""));
-        r.set_releases("roomy", Source::default(), &Actor { uid: r.uid("Dev").unwrap(), discord: DEV.into(), role: Role::Developer }, 16).unwrap();
+        r.set_releases("roomy", Source::default(), &Actor { uid: r.uid("Dev").unwrap(), discord: DEV.into(), role: Role::Developer, key: None }, 16).unwrap();
         assert!(later.enter(&r, 17).unwrap().is_empty() && r.releases("roomy").unwrap().unwrap().repo.is_empty());
 
         // Again, after somebody changed one on the site: it stays as they left it.
-        let dev = Actor { uid: r.uid("Dev").unwrap(), discord: DEV.into(), role: Role::Developer };
+        let dev = Actor { uid: r.uid("Dev").unwrap(), discord: DEV.into(), role: Role::Developer, key: None };
         r.change_app("starblazer", &Fields { description: Some("Fast races.".into()), ..Fields::default() }, &dev, 20).unwrap();
         assert!(both.enter(&r, 30).unwrap().is_empty());
         assert_eq!(r.app("starblazer").unwrap().unwrap().description, "Fast races.");
@@ -226,7 +226,7 @@ mod tests {
             r.register_discord(name, id, 5).unwrap();
         }
         let make = |name: &str, id: &str| {
-            let by = Actor { uid: r.uid(name).unwrap(), discord: r.discord_of(name).unwrap(), role: Role::Developer };
+            let by = Actor { uid: r.uid(name).unwrap(), discord: r.discord_of(name).unwrap(), role: Role::Developer, key: None };
             r.make_app(id, &Fields { name: Some(id.into()), contact: Some("dev@example.net".into()), ..Fields::default() }, &by, 9, 6).unwrap();
         };
         make("Eve", "starblazer");

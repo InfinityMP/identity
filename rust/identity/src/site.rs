@@ -28,9 +28,15 @@
 //! - `POST apps/<id>/releases`: whose releases on GitHub those files are ([`crate::releases`]). `GET releases`: every app with one, for
 //!   the site to look for the latest, and `POST apps/<id>/releases/latest`: what it found. Nobody in particular does these two, so they
 //!   are without a `discordId`.
+//! - `POST apps/<id>/manifest`: an `infinity.json` for releases that have none, and `GET`, for the site itself.
 //! - `GET builds`, `GET builds/<app>/<SHA-256>.json`: every app with an approved version for the PC, now or before, and its
 //!   `infinity.json`. About nobody, so without a `discordId`.
 //! - `POST appeals`, `POST appeals/<id>`, `GET review`, `POST developers`: appeals and moderation, and who is verified.
+//! - `GET|POST api-keys`, `POST api-keys/end`: a developer's API keys ([`crate::api_keys`]).
+//!
+//! With one of those in the header [`BY_KEY`] the site asks for its owner's program, which called it: no Discord sign-in is needed then,
+//! and only what is about their own apps answers, as to their developer. Everything else says 403 `ON_THE_SITE_ONLY`: a new route does
+//! so too until it reads that header by [`by_key`]. `GET api-keys/this` says whose key it is.
 
 #![allow(clippy::result_large_err)]
 
@@ -45,6 +51,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::api_keys::{is_one, ApiKey, MAX_API_KEYS};
 use crate::apps::{alike, tests_only, Act, Actor, App, Apps, Fields, Role, MAX_IMAGE, ROLE_MS, ROLE_SHOWN_MS};
 use crate::http::{client_ip, error, no_store, registry_error, too_many, Accounts};
 use crate::oauth::{make_gamertag, shown_code, suggest, Asking, DiscordUser, OAuth, Stage};
@@ -53,6 +60,9 @@ use crate::releases::Source;
 use crate::{crossplay, discord, limits};
 
 type Answer = Result<Response, Response>;
+
+/// Where the site puts the API key a program called it with.
+pub const BY_KEY: &str = "x-api-key";
 
 /// The routes, under `prefix`; none without `[apps]`.
 pub fn router(accounts: Accounts, prefix: &str) -> Router {
@@ -87,6 +97,9 @@ pub fn router(accounts: Accounts, prefix: &str) -> Router {
         .route(&s("appeals/:id"), post(decide))
         .route(&s("review"), get(review))
         .route(&s("developers"), post(developer))
+        .route(&s("api-keys"), get(api_keys).post(api_key_make))
+        .route(&s("api-keys/end"), post(api_key_end))
+        .route(&s("api-keys/this"), get(api_key_this))
         .with_state(accounts)
 }
 
@@ -103,6 +116,7 @@ pub fn upload_router(accounts: Accounts, prefix: &str) -> Router {
             Router::new()
                 .route(&format!("{prefix}/site/apps/:id/patches"), post(patch_add))
                 .route(&format!("{prefix}/site/apps/:id/releases/latest"), post(release_add))
+                .route(&format!("{prefix}/site/apps/:id/manifest"), get(manifest_sent).post(manifest_send))
                 .layer(DefaultBodyLimit::max(2 * crossplay::MAX_MANIFEST + 16 * 1024)),
         )
         .with_state(accounts)
@@ -116,11 +130,45 @@ fn the_site(a: &Accounts, h: &HeaderMap) -> Result<(), Response> {
     if discord::sent(h, &apps_of(a).token) { Ok(()) } else { Err(error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "the site's token only")) }
 }
 
-/// The caller is the site, for this person.
-fn from_site(a: &Accounts, h: &HeaderMap, discord: &str) -> Result<(), Response> {
+/// The caller is the site, and no program.
+fn no_program(a: &Accounts, h: &HeaderMap) -> Result<(), Response> {
     the_site(a, h)?;
+    if h.contains_key(BY_KEY) {
+        return Err(error(StatusCode::FORBIDDEN, "ON_THE_SITE_ONLY", "an API key can't do this: do it on the site"));
+    }
+    Ok(())
+}
+
+/// The caller is the site, for this person, who is there themselves.
+fn from_site(a: &Accounts, h: &HeaderMap, discord: &str) -> Result<(), Response> {
+    no_program(a, h)?;
     discord::discord_id(discord)?;
     a.limiter().lock().unwrap().take(&format!("site:{discord}"), limits::SITE_PER_DISCORD, a.now()).map_err(too_many)
+}
+
+/// The caller is the site, for a program with an API key: whose it is, as the developer of their own apps and nothing more. `None`: no
+/// program, but somebody who is there.
+async fn by_key(a: &Accounts, h: &HeaderMap) -> Result<Option<(Actor, ApiKey)>, Response> {
+    let Some(sent) = h.get(BY_KEY) else { return Ok(None) };
+    the_site(a, h)?;
+    let now = a.now();
+    let key = a.registry().api_key(sent.to_str().unwrap_or_default(), now / 1000)?;
+    a.limiter().lock().unwrap().take(&format!("apikeys:{}", key.uid), limits::API_KEYS_PER_ACCOUNT, now).map_err(too_many)?;
+    let by = actor(a, &key.discord, Role::Developer).await?;
+    if by.uid != key.uid {
+        return Err(error(StatusCode::UNAUTHORIZED, "API_KEY_INVALID", "this API key isn't good (any more): make a new one on the site"));
+    }
+    a.registry().seen(&by.uid, now / 1000);
+    Ok(Some((Actor { key: Some(key.id.clone()), ..by }, key)))
+}
+
+/// Who asks about their apps, for what needs no sign-in just made: a program by its key, or (`None`) the person `discord`, who is there.
+async fn asks(a: &Accounts, h: &HeaderMap, discord: &str) -> Result<Option<Actor>, Response> {
+    match by_key(a, h).await? {
+        Some((by, _)) if by.discord == discord => Ok(Some(by)),
+        Some(_) => Err(error(StatusCode::FORBIDDEN, "NOT_YOURS_TO_DO", "that is not yours to do")),
+        None => from_site(a, h, discord).map(|()| None),
+    }
 }
 
 /// This person, if they may act as `role`.
@@ -140,12 +188,14 @@ async fn actor(a: &Accounts, discord: &str, role: Role) -> Result<Actor, Respons
     if !may {
         return Err(error(StatusCode::FORBIDDEN, "NOT_YOURS_TO_DO", "that is not yours to do"));
     }
-    Ok(Actor { discord: discord.into(), uid: uid.unwrap_or_default(), role })
+    Ok(Actor { discord: discord.into(), uid: uid.unwrap_or_default(), role, key: None })
 }
 
-/// Who changes an app: an operator, or its developer. `access`: from the Discord sign-in they just made.
+/// Who changes an app: an operator, or its developer. `access`: from the Discord sign-in they just made. Or a program of its developer's.
 async fn editor(a: &Accounts, h: &HeaderMap, discord: &str, access: Option<&str>) -> Result<Actor, Response> {
-    from_site(a, h, discord)?;
+    if let Some(program) = asks(a, h, discord).await? {
+        return Ok(program);
+    }
     let by = actor(a, discord, if apps_of(a).operates(discord) { Role::Operator } else { Role::Developer }).await?;
     proven(a, discord, access).await?;
     a.registry().seen(&by.uid, a.now() / 1000); // whoever works on an app uses the account
@@ -155,7 +205,8 @@ async fn editor(a: &Accounts, h: &HeaderMap, discord: &str, access: Option<&str>
 /// `access` is from a sign-in of this very person with this network's Discord application.
 async fn proven(a: &Accounts, discord: &str, access: Option<&str>) -> Result<DiscordUser, Response> {
     let again = || error(StatusCode::FORBIDDEN, "SIGN_IN_AGAIN", "sign in with Discord again to do this");
-    let (Some(access), Some(o)) = (access.filter(|t| !t.is_empty()), a.oauth()) else { return Err(again()) };
+    // A key of ours is nothing to show Discord.
+    let (Some(access), Some(o)) = (access.filter(|t| !t.is_empty() && !is_one(t)), a.oauth()) else { return Err(again()) };
     match o.api.whose(access).await {
         Ok(user) if user.id == discord => Ok(user),
         Ok(_) => Err(again()),
@@ -557,8 +608,9 @@ fn shown(app: &App) -> Value {
 }
 
 /// `{"player", "apps": [...], "most", "ban": {"at", "reason"}, "appeals": [...], "operator", "moderator"}`.
+/// To a program they are its developer's, who is neither operator nor moderator there.
 async fn mine(State(a): State<Accounts>, h: HeaderMap, Query(q): Query<WhoQuery>) -> Answer {
-    from_site(&a, &h, &q.discord_id)?;
+    let person = asks(&a, &h, &q.discord_id).await?.is_none();
     let (r, apps) = (a.registry(), apps_of(&a));
     let me = player(&a, &q.discord_id).ok();
     let uid = me.as_ref().map(|(_, uid)| uid.as_str()).unwrap_or_default();
@@ -569,8 +621,8 @@ async fn mine(State(a): State<Accounts>, h: HeaderMap, Query(q): Query<WhoQuery>
         "most": apps.per_developer,
         "ban": r.developer_ban(uid)?.map(|(at, reason)| json!({"at": at, "reason": reason})),
         "appeals": r.appeals(Some(uid))?,
-        "operator": apps.operates(&q.discord_id),
-        "moderator": apps.moderates(&a, &q.discord_id, ROLE_SHOWN_MS).await,
+        "operator": person && apps.operates(&q.discord_id),
+        "moderator": person && apps.moderates(&a, &q.discord_id, ROLE_SHOWN_MS).await,
     })))
 }
 
@@ -584,13 +636,18 @@ struct MakeBody {
     fields: Fields,
 }
 
+/// It is an operator who makes something, or a program of theirs: their own apps are the network's games. That is all a program has of it.
+fn runs_the_network(a: &Accounts, by: &Actor) -> bool {
+    by.role == Role::Operator || (by.key.is_some() && apps_of(a).operates(&by.discord))
+}
+
 /// The games the operator named are the network's: nobody else takes the id or the name of one. The id of a program of its own is
 /// no app's, whoever asks.
 fn ours(a: &Accounts, by: &Actor, id: &str, name: Option<&str>) -> Result<(), Response> {
     if apps_of(a).program(id).is_some() {
         return Err(error(StatusCode::CONFLICT, "APP_ID_TAKEN", format!("the id {id} is taken")));
     }
-    if by.role == Role::Operator {
+    if runs_the_network(a, by) {
         return Ok(());
     }
     if apps_of(a).incomplete.load(std::sync::atomic::Ordering::Relaxed) {
@@ -612,7 +669,8 @@ async fn make(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<MakeBody>) 
     let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
     player(&a, &b.discord_id)?; // an operator has one too: an app is somebody's
     ours(&a, &by, &b.id, b.fields.name.as_deref())?;
-    let (app, key, secret) = a.registry().make_app(&b.id, &b.fields, &by, apps_of(&a).per_developer, a.now() / 1000)?;
+    let most = if runs_the_network(&a, &by) { usize::MAX } else { apps_of(&a).per_developer };
+    let (app, key, secret) = a.registry().make_app(&b.id, &b.fields, &by, most, a.now() / 1000)?;
     apps_of(&a).changed();
     eprintln!("identity: app {} made by {}", app.id, app.developer.as_deref().unwrap_or("?"));
     Ok((StatusCode::CREATED, no_store(json!({"app": shown(&app), "appKey": key, "secretKey": secret}))).into_response())
@@ -622,14 +680,15 @@ async fn make(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<MakeBody>) 
 /// "testers": [{"name", "added"}], "most", "testCode", "history", "appeals", "patches", "platformsOn", "releases", "signedElsewhere",
 /// "releasedElsewhere", "gameElsewhere"}`; keys and test link for its developer and operators alone, and `signedElsewhere`, the apps of others with a
 /// patch by the same signer, `releasedElsewhere`, with files of the same repository, and `gameElsewhere`, for the same game, for whoever looks after it.
+/// A program reads its developer's apps alone. `manifest`: when an `infinity.json` for releases without one was sent, and its SHA-256.
 async fn whole(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Query(q): Query<WhoQuery>) -> Answer {
-    from_site(&a, &h, &q.discord_id)?;
+    let person = asks(&a, &h, &q.discord_id).await?.is_none();
     let (r, apps) = (a.registry(), apps_of(&a));
     let none = || error(StatusCode::NOT_FOUND, "APP_NOT_FOUND", "there is no such app");
     let app = r.app(&id)?.ok_or_else(none)?;
     let mine = player(&a, &q.discord_id).is_ok_and(|(_, uid)| uid == app.owner);
-    let operator = apps.operates(&q.discord_id);
-    if !mine && !operator && !apps.moderates(&a, &q.discord_id, ROLE_MS).await {
+    let operator = person && apps.operates(&q.discord_id);
+    if !mine && !operator && !(person && apps.moderates(&a, &q.discord_id, ROLE_MS).await) {
         return Err(none());
     }
     let testers: Vec<Value> = r.testers(&id)?.into_iter().map(|(name, added)| json!({"name": name, "added": added})).collect();
@@ -638,6 +697,7 @@ async fn whole(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, 
         "app": shown(&app), "mine": mine, "serverKeys": r.server_keys(&id)?, "testers": testers, "most": apps.testers,
         "history": r.app_history(&id, "")?, "appeals": appeals, "patches": r.patches(&id)?, "platformsOn": r.platforms_of(&id)?,
         "releases": r.releases(&id)?.filter(|s| !s.repo.is_empty()),
+        "manifest": r.manifest_sent(&id)?.map(|m| json!({"sent": m.sent, "sha256": m.sha256})),
     });
     if !mine || operator {
         v["signedElsewhere"] = json!(r.signed_elsewhere(&app)?);
@@ -700,6 +760,7 @@ async fn key_make(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String
 
 async fn key_end(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<KeyBody>) -> Answer {
     let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
+    by.in_person("end an App ID")?;
     a.registry().end_app_id_key(&id, b.key.as_deref().unwrap_or_default(), &by, a.now() / 1000)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -745,10 +806,8 @@ struct TesterBody {
 
 async fn tester_end(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<TesterBody>) -> Answer {
     let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
-    let app = a.registry().app(&id)?.filter(|x| x.owner == by.uid || by.role == Role::Operator);
-    let app = app.ok_or_else(|| error(StatusCode::NOT_FOUND, "APP_NOT_FOUND", "there is no such app"))?;
     let uid = a.registry().uid(&b.name).unwrap_or_default();
-    a.registry().end_tester(&app.id, &uid)?;
+    a.registry().remove_tester(&id, &uid, &by, a.now() / 1000)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -770,12 +829,20 @@ struct ActBody {
 }
 
 async fn act(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<ActBody>) -> Answer {
-    from_site(&a, &h, &b.discord_id)?;
+    let program = asks(&a, &h, &b.discord_id).await?;
     let what = Act::read(&b.what).ok_or_else(|| error(StatusCode::BAD_REQUEST, "BAD_ACTION", "there is no such thing to do"))?;
-    let by = actor(&a, &b.discord_id, b.r#as).await?;
-    if by.role != Role::Developer || matches!(what, Act::Delete | Act::Ask) {
-        proven(&a, &b.discord_id, b.access_token.as_deref()).await?;
-    }
+    let by = match program {
+        // Whatever it says it is.
+        Some(by) if what == Act::Delete => return Err(by.in_person("delete an app").unwrap_err().into()),
+        Some(by) => by,
+        None => {
+            let by = actor(&a, &b.discord_id, b.r#as).await?;
+            if by.role != Role::Developer || matches!(what, Act::Delete | Act::Ask) {
+                proven(&a, &b.discord_id, b.access_token.as_deref()).await?;
+            }
+            by
+        }
+    };
     let app = a.registry().act_on_app(&id, what, &b.reason, &by, b.changed, a.now() / 1000)?;
     apps_of(&a).changed();
     eprintln!("identity: app {id}: {} by its {}", b.what, by.role.word());
@@ -824,10 +891,16 @@ struct PatchActBody {
 }
 
 async fn patch_act(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<PatchActBody>) -> Answer {
-    from_site(&a, &h, &b.discord_id)?;
+    let program = asks(&a, &h, &b.discord_id).await?;
     let what = crossplay::Act::read(&b.what).ok_or_else(|| error(StatusCode::BAD_REQUEST, "BAD_ACTION", "there is no such thing to do"))?;
-    let by = actor(&a, &b.discord_id, b.r#as).await?;
-    proven(&a, &b.discord_id, b.access_token.as_deref()).await?;
+    let by = match program {
+        Some(by) => by,
+        None => {
+            let by = actor(&a, &b.discord_id, b.r#as).await?;
+            proven(&a, &b.discord_id, b.access_token.as_deref()).await?;
+            by
+        }
+    };
     a.registry().act_on_patch(&id, b.patch, what, &b.reason, b.earlier, &by, a.now() / 1000)?;
     apps_of(&a).changed();
     eprintln!("identity: app {id}: patch {}: {} by its {}", b.patch, b.what, by.role.word());
@@ -866,9 +939,31 @@ async fn releases_set(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<St
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// `{"releases": [{"app", "repo", "number", "windows", "linux", "tag"}]}`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ManifestBody {
+    discord_id: String,
+    #[serde(default)]
+    access_token: Option<String>,
+    /// Empty: the one that was sent counts no more.
+    text: String,
+}
+
+async fn manifest_send(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<ManifestBody>) -> Answer {
+    let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
+    a.registry().send_manifest(&id, &b.text, &by, a.now() / 1000)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn manifest_sent(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>) -> Answer {
+    no_program(&a, &h)?;
+    let sent = a.registry().manifest_sent(&id)?.ok_or_else(|| error(StatusCode::NOT_FOUND, "MANIFEST_NOT_FOUND", "its developer sent none"))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], sent.text).into_response())
+}
+
+/// `{"releases": [{"app", "repo", "number", "windows", "linux", "tag", "manifest"}]}`; `manifest`: the SHA-256 of one that was sent.
 async fn releases_followed(State(a): State<Accounts>, h: HeaderMap) -> Answer {
-    the_site(&a, &h)?;
+    no_program(&a, &h)?;
     Ok(no_store(json!({"releases": a.registry().releases_followed()?})))
 }
 
@@ -882,7 +977,7 @@ struct LatestBody {
 
 /// `201 {"patch"}`: as if its developer had added it.
 async fn release_add(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<LatestBody>) -> Answer {
-    the_site(&a, &h)?;
+    no_program(&a, &h)?;
     let patch = a.registry().add_latest(&id, b.number, b.patch, a.now() / 1000)?;
     apps_of(&a).changed();
     eprintln!("identity: app {id}: the latest release, version {}: {}", patch.facts.version(), patch.state);
@@ -891,12 +986,12 @@ async fn release_add(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<Str
 
 /// `{"builds": [{"app", "repo", "files"}]}`, in the order of the launcher's list.
 async fn builds(State(a): State<Accounts>, h: HeaderMap) -> Answer {
-    the_site(&a, &h)?;
+    no_program(&a, &h)?;
     Ok(no_store(json!({"builds": a.registry().been_there()?})))
 }
 
 async fn manifest(State(a): State<Accounts>, h: HeaderMap, Path((app, file)): Path<(String, String)>) -> Answer {
-    the_site(&a, &h)?;
+    no_program(&a, &h)?;
     let text = a.registry().manifest(&app, file.strip_suffix(".json").unwrap_or_default(), true)?;
     let text = text.ok_or_else(|| error(StatusCode::NOT_FOUND, "MANIFEST_NOT_FOUND", "no version of it has such a file"))?;
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], text).into_response())
@@ -1022,6 +1117,66 @@ async fn developer(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<Develo
     let who = b.name.as_deref().or(b.app.as_deref()).unwrap_or_default();
     eprintln!("identity: developer {who} {done}");
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// ---- API keys
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApiKeyBody {
+    discord_id: String,
+    #[serde(default)]
+    access_token: Option<String>,
+    /// What its developer calls it.
+    label: String,
+}
+
+/// `201 {"apiKey", "key": {"id", "label", "created", "used", "ended"}}`: the key itself this once.
+async fn api_key_make(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<ApiKeyBody>) -> Answer {
+    from_site(&a, &h, &b.discord_id)?;
+    let by = actor(&a, &b.discord_id, Role::Developer).await?;
+    proven(&a, &b.discord_id, b.access_token.as_deref()).await?;
+    let (key, told) = a.registry().make_api_key(&b.label, &by, a.now() / 1000)?;
+    eprintln!("identity: API key {} made", key.id);
+    Ok((StatusCode::CREATED, no_store(json!({"apiKey": told, "key": key}))).into_response())
+}
+
+/// `{"player", "keys": [{"id", "label", "created", "used", "ended", "lines": [{"at", "app", "role", "what", "detail"}]}], "most"}`.
+async fn api_keys(State(a): State<Accounts>, h: HeaderMap, Query(q): Query<WhoQuery>) -> Answer {
+    from_site(&a, &h, &q.discord_id)?;
+    let me = player(&a, &q.discord_id).ok();
+    let mut keys = Vec::new();
+    if let Some((_, uid)) = &me {
+        for (key, lines) in a.registry().api_keys(uid, a.now() / 1000)? {
+            let mut v = json!(key);
+            v["lines"] = json!(lines);
+            keys.push(v);
+        }
+    }
+    Ok(no_store(json!({"player": me.map(|(name, _)| name), "keys": keys, "most": MAX_API_KEYS})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApiKeyEndBody {
+    discord_id: String,
+    id: String,
+}
+
+/// No Discord sign-in for this one: it gives nothing away, and whoever lost a key is in a hurry.
+async fn api_key_end(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<ApiKeyEndBody>) -> Answer {
+    from_site(&a, &h, &b.discord_id)?;
+    let (_, uid) = player(&a, &b.discord_id)?;
+    a.registry().end_api_key(&uid, &b.id, a.now() / 1000)?;
+    eprintln!("identity: API key {} ended", b.id);
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Whose key the site was called with: `{"discordId", "player", "key", "network"}`; `network`: they run it, and their apps are its games.
+async fn api_key_this(State(a): State<Accounts>, h: HeaderMap) -> Answer {
+    let Some((by, key)) = by_key(&a, &h).await? else { return Err(error(StatusCode::UNAUTHORIZED, "API_KEY_INVALID", "there is no API key")) };
+    let (name, _) = player(&a, &by.discord)?;
+    Ok(no_store(json!({"discordId": by.discord, "player": name, "key": key, "network": runs_the_network(&a, &by)})))
 }
 
 #[cfg(test)]

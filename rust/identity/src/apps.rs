@@ -123,12 +123,19 @@ pub struct Actor {
     pub discord: String,
     pub uid: String,
     pub role: Role,
+    /// A program does it for them, with their API key of this id ([`crate::api_keys`]).
+    pub key: Option<String>,
 }
 
 impl Actor {
     /// The network, with nobody in particular.
     pub(crate) fn itself() -> Self {
-        Self { discord: String::new(), uid: String::new(), role: Role::Operator }
+        Self { discord: String::new(), uid: String::new(), role: Role::Operator, key: None }
+    }
+
+    /// Whoever finds an API key can't do this with it.
+    pub(crate) fn in_person(&self, what: &str) -> Done<()> {
+        if self.key.is_none() { Ok(()) } else { Err(no(403, "ON_THE_SITE_ONLY", format!("an API key can't {what}: do it on the site"))) }
     }
 }
 
@@ -871,6 +878,9 @@ pub struct Line {
     pub role: String,
     pub what: String,
     pub detail: String,
+    /// The name of the API key it was done with; empty: a person did it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -941,8 +951,10 @@ pub(crate) fn note(tx: &Transaction, app: &App, by: &Actor, what: &str, detail: 
 fn line(tx: &Transaction, app: &str, developer: &str, by: &Actor, what: &str, detail: &str, now: u64) -> Done<()> {
     if by.role == Role::Developer {
         let day = now.saturating_sub(86_400) as i64;
-        let sql = "SELECT COUNT(*) FROM app_history WHERE developer = ?1 AND at > ?2 AND role = 'developer'";
-        if tx.query_row(sql, params![developer, day], |r| r.get::<i64>(0))? >= MAX_CHANGES {
+        // Their programs' changes count by themselves: whoever found a key doesn't keep its owner from pausing the app.
+        let sql = "SELECT COUNT(*) FROM app_history h WHERE developer = ?1 AND at > ?2 AND role = 'developer'
+                   AND EXISTS (SELECT 1 FROM app_history_keys k WHERE k.line = h.id) = ?3";
+        if tx.query_row(sql, params![developer, day, by.key.is_some()], |r| r.get::<i64>(0))? >= MAX_CHANGES {
             return Err(no(429, "TOO_MANY_CHANGES", "that is a lot of changes for one day; go on tomorrow"));
         }
     }
@@ -950,6 +962,9 @@ fn line(tx: &Transaction, app: &str, developer: &str, by: &Actor, what: &str, de
         "INSERT INTO app_history (at, app, developer, role, who, what, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![now as i64, app, developer, by.role.word(), by.discord, what, detail],
     )?;
+    if let Some(key) = &by.key {
+        tx.execute("INSERT INTO app_history_keys (line, key) SELECT MAX(id), ?1 FROM app_history", [key])?;
+    }
     Ok(())
 }
 
@@ -1382,7 +1397,18 @@ impl Registry {
         self.apps_where("WHERE a.id IN (SELECT t.app FROM app_testers t WHERE t.uid = ?1) ORDER BY a.id", [uid])
     }
 
-    /// A tester leaves, or their developer takes them out.
+    /// Their developer takes a tester out. Who that was is for nobody's history.
+    pub fn remove_tester(&self, id: &str, uid: &str, by: &Actor, now: u64) -> Done<()> {
+        self.apps_tx(|tx| {
+            let app = owned(tx, id, by)?;
+            match tx.execute("DELETE FROM app_testers WHERE app = ?1 AND uid = ?2", params![id, uid])? {
+                0 => Err(no(404, "TESTER_NOT_FOUND", "there is no such tester")),
+                _ => note(tx, &app, by, "tester removed", "", now),
+            }
+        })
+    }
+
+    /// A tester leaves.
     pub fn end_tester(&self, id: &str, uid: &str) -> Done<()> {
         let db = self.db.lock().unwrap();
         match db.execute("DELETE FROM app_testers WHERE app = ?1 AND uid = ?2", params![id, uid])? {
@@ -1696,8 +1722,10 @@ impl Registry {
     /// What was done to an app (`developer` empty), or to a developer and their apps, the latest first.
     pub fn app_history(&self, app: &str, developer: &str) -> Done<Vec<Line>> {
         let db = self.db.lock().unwrap();
-        let sql = "SELECT at, app, role, what, detail FROM app_history WHERE (?2 = '' AND app = ?1) OR (?2 <> '' AND developer = ?2) ORDER BY id DESC LIMIT 500";
-        let line = |r: &Row| Ok(Line { at: r.get::<i64>(0)? as u64, app: r.get(1)?, role: r.get(2)?, what: r.get(3)?, detail: r.get(4)? });
+        let sql = "SELECT h.at, h.app, h.role, h.what, h.detail,
+                 COALESCE((SELECT COALESCE(a.label, 'one that is gone') FROM app_history_keys k LEFT JOIN api_keys a ON a.id = k.key WHERE k.line = h.id), '')
+             FROM app_history h WHERE (?2 = '' AND h.app = ?1) OR (?2 <> '' AND h.developer = ?2) ORDER BY h.id DESC LIMIT 500";
+        let line = |r: &Row| Ok(Line { at: r.get::<i64>(0)? as u64, app: r.get(1)?, role: r.get(2)?, what: r.get(3)?, detail: r.get(4)?, key: r.get(5)? });
         Ok(db.query(sql, [app, developer], line)?)
     }
 }
@@ -1915,7 +1943,7 @@ pub(crate) mod tests {
         let r = Registry::open(None, &[], 365).unwrap();
         let who = |n: &str, discord: &str, role: Role| {
             r.register_discord(n, discord, 1).unwrap();
-            Actor { discord: discord.into(), uid: r.uid(n).unwrap(), role }
+            Actor { discord: discord.into(), uid: r.uid(n).unwrap(), role, key: None }
         };
         let (dev, other) = (who("Dev", "100000000000000001", Role::Developer), who("Eve", "100000000000000002", Role::Developer));
         let (boss, moderator) = (who("Boss", "100000000000000003", Role::Operator), who("Mod", "100000000000000004", Role::Moderator));
@@ -2201,6 +2229,12 @@ pub(crate) mod tests {
         }
         assert_eq!(code(t.r.new_test_code("starblazer", &t.dev, 12)), "TOO_MANY_CHANGES");
         assert_eq!(code(t.r.make_app("another", &fields("Another"), &t.dev, 5, 12)), "TOO_MANY_CHANGES");
+        // Their programs have a day's worth of their own, which leaves theirs as it is.
+        let program = Actor { key: Some("0123456789abcdef".into()), ..t.dev.clone() };
+        for _ in 0..MAX_CHANGES {
+            t.r.new_test_code("starblazer", &program, 12).unwrap();
+        }
+        assert_eq!(code(t.r.new_test_code("starblazer", &program, 12)), "TOO_MANY_CHANGES");
         t.r.act_on_app("starblazer", Act::Pause, "It asks for PINs.", &t.moderator, None, 12).unwrap();
         t.r.new_test_code("starblazer", &t.dev, 11 + 86_400).unwrap();
     }

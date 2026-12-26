@@ -409,6 +409,19 @@ among an app's testers, write an appeal, take back the question for an approval,
 nothing, make nothing public, change no app, get no key and play as nobody. But they can bring a version of an app whose developer named a repository
 ("Files for the PC"), for that is the site's to do with nobody there. Where an operator approves versions it waits for one; without approvals players get it.
 
+**API keys.** So that a developer's own programs look after their apps, with nobody at a browser, they make keys on the site
+(`POST site/api-keys`, with a Discord sign-in just made). A key is `apikey_<16 hex digits>_<43 characters>`, told once; its SHA-256 is
+kept. The site takes the calls of those programs and passes the key on in the header `x-api-key`, beside its own token, in the place
+of the sign-in: `GET site/api-keys/this` says whose it is. It does what its owner may do to their own apps, as their developer: it is
+never an operator or a moderator, whoever made it, and every call that isn't about an app of theirs answers `403 ON_THE_SITE_ONLY`,
+also one that is added later and forgets about keys. Nor does it do, on purpose, what can't be taken back or would give players
+somebody else's files: delete an app, end an app key, give a public app another repository, send an `infinity.json` for a public app
+that has had a version, or give one a patch for a console that is signed with another key than its last one. The key of an operator has two things more: the games in `[games]`, and no limit to the number of its apps.
+
+One account has 10 at most, and 700 calls a minute with all of them together. One that nobody uses for a year is over, and so are all
+of them when the account goes or gets another Discord account. Its owner ends one on the site, without a new sign-in. What each did is
+in the app's history (`key`) and under the key (`GET site/api-keys`).
+
 **The games a network has already.** `first_apps` names a file of them, so that turning `[apps]` on doesn't start with a form for
 each. They are entered at start, as an operator would, all of them or none, and the log tells each one's app key. They get no secret, which
 nobody would see: their developer makes one on the site when a server needs it. `releases` names the repository whose latest release is the app's
@@ -567,6 +580,10 @@ repository's latest release (`GET site/releases` tells it which, and the `tag` o
 That is a version like one its developer adds, by the same rules; the app's history has it as the network's doing. What GitHub calls the latest is no draft and no pre-release.
 `number` is the repository's own on GitHub, by which the site asks for it: it stays when the repository gets another name or owner, and whoever takes the old name afterwards has another number
 (`409 RELEASES_ELSEWHERE`). The same for a release of a repository that has another name now: its developer names it again, signed in, so the site's token alone points no app elsewhere. An empty `repo` ends it. The site doesn't look while the app is banned, or while its developer doesn't offer it.
+
+**An `infinity.json` that was sent.** For releases that have none, neither among their files nor in the repository, the site uses the one their
+developer sent: `POST site/apps/<id>/manifest {"text"}`. An empty text takes it back. `GET site/releases` says which app has one (`manifest`, its SHA-256),
+and `GET site/apps/<id>/manifest` gives it to the site. It becomes part of each version made with it, like any other; a version that is out keeps its own.
 
 **A version** is a release on GitHub with a file for Windows, one for Linux, or both, and its `infinity.json`. The site reads there what GitHub tells of each
 file (its size and SHA-256) and downloads only the last one, from the release or else from the repository as it is at that tag. The Identity Provider takes that word for it and checks the rest:

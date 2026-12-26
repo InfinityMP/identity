@@ -647,6 +647,13 @@ impl Registry {
             return invalid(format!("servers in patch.json names whose servers it plays on: this app's, \"{id}\""));
         }
         let all: Vec<Patch> = patches_of(tx, id)?.into_iter().filter(|p| p.platform == platform).collect();
+        // Whoever finds an API key doesn't have the key that the developer signs with, and consoles bring players the next version by themselves.
+        if let (Content::Console(f), Some(_), Some(_)) = (&facts, &by.key, app.public) {
+            let last = all.iter().filter(|p| p.was_out()).max_by_key(|p| (p.approved, p.id));
+            if last.is_some_and(|p| matches!(&p.facts, Content::Console(l) if l.signer != f.signer)) {
+                by.in_person("give a public app a patch that is signed with another key than its last one")?;
+            }
+        }
         // Of what players had, no file comes again: the list could name one as good and as withdrawn. Somebody else's files
         // can be named by several versions, as long as they weren't withdrawn.
         let hashes = facts.hashes();
@@ -729,7 +736,7 @@ impl Registry {
         })?;
         self.apps_tx(|tx| {
             // By the rules for its developer, who said so once.
-            let by = Actor { discord: String::new(), uid: find(tx, id)?.owner, role: Role::Developer };
+            let by = Actor { discord: String::new(), uid: find(tx, id)?.owner, role: Role::Developer, key: None };
             self.add_patch_in(tx, &owned(tx, id, &by)?, PC, facts, &Actor::itself(), now)
         })
     }
@@ -997,7 +1004,7 @@ impl Registry {
     }
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -1295,6 +1302,23 @@ mod tests {
         assert_eq!(t.r.app("starblazer").unwrap().unwrap().platforms, [SWITCH]);
         let history: Vec<String> = t.r.app_history("starblazer", "").unwrap().into_iter().map(|l| l.what).take(2).collect();
         assert_eq!(history, ["version approved", "version added"]);
+    }
+
+    #[test]
+    fn a_program_s_patch_has_the_signature_that_players_know() {
+        let t = public();
+        let ci = Actor { key: Some("0123456789abcdef".into()), ..t.dev.clone() };
+        let add = |f: Facts, by: &Actor| t.r.add_patch("starblazer", SWITCH, f, by, 20).err().map_or("", |e| e.code);
+        let other = |version: &str| Facts { signer: signer(8), ..facts(version) };
+        t.out("0.3.0");
+        assert_eq!(add(other("0.4.0"), &ci), "ON_THE_SITE_ONLY");
+        // Nor as one for another game, which players of that one would get.
+        assert_eq!(add(Facts { game_id: format!("{:016x}", 5), ..other("0.4.0") }, &ci), "ON_THE_SITE_ONLY");
+        assert_eq!(add(facts("0.4.0"), &ci), "");
+        // The developer themselves may have a new one, and from then on their programs sign with that.
+        let p = t.add(other("0.5.0")).unwrap();
+        t.r.act_on_patch("starblazer", p.id, Act::Approve, "", false, &t.boss, 21).unwrap();
+        assert_eq!((add(facts("0.6.0"), &ci), add(other("0.6.0"), &ci)), ("ON_THE_SITE_ONLY", ""));
     }
 
     #[test]
