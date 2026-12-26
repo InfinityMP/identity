@@ -416,6 +416,7 @@ owner = "Dev"                                  # their developer: a gamertag tie
 
 [[app]]
 id = "starblazer"
+# key = "app_starblazer_0123456789abcdef01234567"   # the app key that copies of it have already, from another network. Else it gets a new one
 name = "Star Blazer"
 description = "Races for up to eight players."
 contact = "dev@example.net"                    # or a link; players don't see it

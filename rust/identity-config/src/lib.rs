@@ -161,6 +161,9 @@ pub struct FirstApps {
 #[serde(deny_unknown_fields)]
 pub struct FirstApp {
     pub id: String,
+    /// The app key it has already, on another network that this one takes over from: `app_<id>_<24 hex digits>`. Empty: a new one.
+    #[serde(default)]
+    pub key: String,
 
     pub name: String,
     pub description: String,

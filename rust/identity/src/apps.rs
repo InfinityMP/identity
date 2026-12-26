@@ -218,12 +218,11 @@ impl Apps {
 
     pub fn add_program(&mut self, p: &config::ProgramCfg) -> Result<(), String> {
         let wrong = |what: &str| Err(format!("[[apps.programs]] {}: {what}", p.id));
-        let secret = p.key.strip_prefix(&format!("app_{}_", p.id)).unwrap_or_default();
         match () {
             _ if !valid_id(&p.id) => return wrong("its id has 3 to 24 small letters and digits"),
             _ if self.program(&p.id).is_some() => return wrong("there are two"),
             _ if p.name.trim().is_empty() => return wrong("it needs a name"),
-            _ if !p.key.is_empty() && (secret.len() != 24 || !secret.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) => return wrong("its key is app_<id>_ and 24 hex digits"),
+            _ if !p.key.is_empty() && !is_app_key(&p.id, &p.key) => return wrong("its key is app_<id>_ and 24 hex digits"),
             _ if link(&p.source, "", MAX_LINK).is_err() => return wrong("its source is a link that starts with https://"),
             _ => {}
         }
@@ -1713,6 +1712,12 @@ fn lift_ban(tx: &Transaction, uid: &str) -> Done<bool> {
     }
     Ok(lifted)
 }
+/// `app_<id>_<24 hex digits>`.
+pub(crate) fn is_app_key(id: &str, key: &str) -> bool {
+    let digits = key.strip_prefix("app_").and_then(|k| k.strip_prefix(id)).and_then(|k| k.strip_prefix('_')).unwrap_or_default();
+    digits.len() == 24 && digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn new_app_key(tx: &Transaction, app: &App, now: u64) -> Done<String> {
     let key = format!("app_{}_{}", app.id, random_hex(12));
     tx.execute("INSERT INTO app_keys (key, app, created) VALUES (?1, ?2, ?3)", params![key, app.id, now as i64])?;

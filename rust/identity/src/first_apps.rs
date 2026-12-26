@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use config::{FirstApp, FirstApps};
 
-use crate::apps::{Act, Actor, App, Apps, Author, Done, Fields, Refused, Role};
+use crate::apps::{is_app_key, no, Act, Actor, App, Apps, Author, Done, Fields, Refused, Role};
 use crate::db::Transaction;
 use crate::registry::Registry;
 
@@ -82,7 +82,14 @@ fn one(tx: &Transaction, a: &FirstApp, image: Option<&[u8]>, by: &Actor, now: u6
         steamgriddb: Some(a.steamgriddb),
         authors: Some(a.authors.iter().map(|by| Author { name: by.name.clone(), link: by.link.clone() }).collect()),
     };
-    let (_, key) = Registry::make_app_in(tx, &a.id, &fields, by, usize::MAX, now)?;
+    let (_, mut key) = Registry::make_app_in(tx, &a.id, &fields, by, usize::MAX, now)?;
+    if !a.key.is_empty() {
+        if !is_app_key(&a.id, &a.key) {
+            return Err(no(400, "APP_INVALID", "its key is app_<id>_ and 24 hex digits"));
+        }
+        tx.execute("UPDATE app_keys SET key = ?1 WHERE key = ?2", [&a.key, &key])?;
+        key.clone_from(&a.key);
+    }
     if let Some(bytes) = image {
         Registry::set_app_image_in(tx, &a.id, bytes, by, now)?;
     }
@@ -139,7 +146,8 @@ mod tests {
     fn the_games_there_are_already_are_entered_once() {
         let r = Registry::open(None, &[], 0).unwrap();
         let servers = format!("servers = \"anyone\"\nform = \"recomp\"\nauthors = [{{ name = \"Ann\", link = \"https://ann.example\" }}]\n[[app.server]]\nname = \"Europe\"\naddress = \"https://eu.example.net\"\npublic_key = \"{KEY}\"");
-        let text = format!("owner = \"Dev\"\n{}{}", game("starblazer", "Star Blazer", &servers), game("roomy", "Roomy", "rooms = true"));
+        let had = "app_roomy_0123456789abcdef01234567";
+        let text = format!("owner = \"Dev\"\n{}{}", game("starblazer", "Star Blazer", &servers), game("roomy", "Roomy", &format!("rooms = true\nkey = \"{had}\"")));
         let both = Folder::new("once", &text);
         assert!(both.enter(&r, 10).unwrap_err().contains("no gamertag tied"));
         assert!(r.app("starblazer").unwrap().is_none());
@@ -151,6 +159,9 @@ mod tests {
         assert_eq!((app.state(), app.developer.as_deref(), app.seen_image == app.image, app.changed <= app.looked), ("public", Some("Dev"), true, true));
         assert_eq!(r.app_servers("starblazer").unwrap()[0].public_key, KEY);
         assert!(r.app("roomy").unwrap().unwrap().rooms);
+        // The key that copies of the game have already is its only one.
+        assert!(lines[1].ends_with(had), "{lines:?}");
+        assert_eq!((r.app_keys("roomy").unwrap(), r.app_of_key(had).unwrap().id.as_str()), (vec![(had.to_string(), 10)], "roomy"));
         assert_eq!((app.seen.form.as_str(), app.seen.steamgriddb, app.seen.authors[0].name.as_str()), ("recomp", 1234, "Ann"));
 
         // Again, after somebody changed one on the site: it stays as they left it.
@@ -172,6 +183,7 @@ mod tests {
             (game("second", "Second", "").replace("star.png", "none.png"), "none.png"),
             (game("second", "Second", "").replace("Races.", ""), "needs a description"),
             (game("second", "Second", "").replace("1234", "0"), "SteamGridDB"),
+            (game("second", "Second", "key = \"app_starblazer_0123456789abcdef01234567\""), "its key is"),
         ]
         .into_iter()
         .enumerate()
