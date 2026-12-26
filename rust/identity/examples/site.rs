@@ -10,7 +10,7 @@
 //!
 //! The first argument is where it listens, the second the site that asks players for their yes, the third a file of apps to
 //! begin with (`[apps] first_apps`), whose owner is somebody here. With `SEAL_KEY` in the environment, what is approved needs a
-//! seal by that key (`[apps] seal_key`). It tells of the accounts and the site's tokens when it
+//! seal by that key (`[apps] seal_key`). With `APPROVAL=off` nobody approves anything (`[apps] approval = false`). It tells of the accounts and the site's tokens when it
 //! starts. Only for trying: whoever reaches it can be anybody.
 
 use std::net::SocketAddr;
@@ -118,6 +118,7 @@ async fn main() {
     (apps.operators, apps.moderator_role) = (vec![PEOPLE[2].0.into()], Some(MODERATORS.into()));
     (apps.testers, apps.per_developer) = (25, 10);
     apps.seal_key = std::env::var("SEAL_KEY").ok();
+    apps.unasked = std::env::var("APPROVAL").is_ok_and(|v| v == "off");
     let source = "https://git.example.net/hub".into();
     let hub = config::ProgramCfg { id: "hub".into(), name: "Hub".into(), key: HUB.into(), description: "Starts every game here.".into(), source, image: None };
     apps.add_program(&hub).unwrap();

@@ -112,6 +112,8 @@ pub struct Registry {
     expire_secs: u64,
     /// The public half of the key that seals what operators approve ([`crate::seal`]), once `[apps]` is in.
     pub(crate) seal_key: std::sync::OnceLock<String>,
+    /// Nobody approves anything: it is approved as it comes (`[apps] approval = false`).
+    pub(crate) unasked: std::sync::atomic::AtomicBool,
 }
 
 fn hasher() -> Argon2<'static> {
@@ -379,6 +381,7 @@ impl Registry {
             reserved: reserved.iter().map(|n| names::key(n)).collect(),
             expire_secs: expire_days * DAY,
             seal_key: std::sync::OnceLock::new(),
+            unasked: Default::default(),
         };
         if let Some(j) = json.filter(|j| j.exists()) {
             r.import_json(&j)?;

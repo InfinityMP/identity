@@ -137,6 +137,7 @@ impl Accounts {
         if let Some(key) = apps.as_ref().and_then(|a| a.seal_key.clone()) {
             let _ = self.registry.seal_key.set(key);
         }
+        self.registry.unasked.store(apps.as_ref().is_some_and(|a| a.unasked), std::sync::atomic::Ordering::Relaxed);
         self.apps = apps;
         self
     }

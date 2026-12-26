@@ -103,6 +103,10 @@ pub struct AppsCfg {
     /// app (403 `APP_REQUIRED`). Until then they are counted.
     #[serde(default = "yes")]
     pub unnamed_sign_in: bool,
+    /// false: nobody looks at anything first. An app is public as soon as its developer asks for it, and its changes and its versions
+    /// reach players at once, without a seal. An operator can still pause, withdraw and ban, and can turn this on again.
+    #[serde(default = "yes")]
+    pub approval: bool,
     /// The public half of the key that seals what operators approve (docs/identity-provider.md, "The seal"): players get a
     /// version once it has its seal. Absent: as soon as it is approved.
     #[serde(default)]

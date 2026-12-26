@@ -58,6 +58,13 @@ pub async fn serve(cfg: &config::IdentityConfig) -> Result<(), Box<dyn std::erro
     if let (Some(file), Some(apps)) = (cfg.apps.as_ref().and_then(|a| a.first_apps.as_ref()), accounts.apps()) {
         crate::first_apps::at_start(accounts.registry(), apps, file, accounts.now() / 1000);
     }
+    if let Some(apps) = accounts.apps() {
+        match accounts.registry().let_through(&apps.operators, accounts.now() / 1000) {
+            Ok(0) => {}
+            Ok(n) => println!("apps: {n} waited for an approval that nobody gives any more, and went through (approval = false)"),
+            Err(e) => return Err(format!("what waits for approval: {}", e.message).into()),
+        }
+    }
     let keys: Vec<String> = issuer.public_keys().into_iter().map(|(kid, key)| format!("{kid}:{key}")).collect();
     let snapshots = match &cfg.snapshots {
         Some(s) => crate::snapshots::Snapshots::from_config(s, system_clock())?,
@@ -168,7 +175,11 @@ pub async fn serve(cfg: &config::IdentityConfig) -> Result<(), Box<dyn std::erro
                 Some(only) => format!("only for {}", only.join(", ")),
             },
             if p.unnamed_sign_in { "still taken" } else { "refused" },
-            if p.seal_key.is_some() { "needs its seal" } else { "on the lists at once (no seal_key)" }
+            match (p.approval, &p.seal_key) {
+                (false, _) => "everything, as it comes (approval = false)",
+                (true, Some(_)) => "needs its seal",
+                (true, None) => "on the lists at once (no seal_key)",
+            }
         ),
         _ => println!("apps: off (passes for any game)"),
     }

@@ -82,6 +82,8 @@ starblazermp = "starblazer"
 # unnamed_sign_in = true                                       # sign-ins that name no app (the same mods); false: refused
 # testers = 25                                                 # who may play an app before it is approved
 # per_developer = 10
+# approval = true                                              # false: nobody looks first. Apps, changes and versions reach
+                                                               # players at once, without a seal (the docs, "Without approvals")
 # seal_key = "..."                                            # what operators approve reaches players once it is signed by
                                                                # this key too, which is on no server: `identity-server seal new-key`
                                                                # shows it (the docs, "The seal")

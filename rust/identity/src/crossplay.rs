@@ -529,6 +529,9 @@ fn patches_of(db: &Connection, app: &str) -> Done<Vec<Patch>> {
     Ok(rows)
 }
 
+/// In an app's history, a version that nobody approved.
+const UNASKED: &str = "version out without an approval";
+
 fn decide(tx: &Transaction, patch: i64, state: &str, why: &str, now: u64) -> Done<()> {
     tx.execute("UPDATE app_patches SET state = ?2, reason = ?3, decided = ?4 WHERE id = ?1", params![patch, state, why, now as i64])?;
     Ok(())
@@ -675,8 +678,49 @@ impl Registry {
                 tx.execute("INSERT INTO app_crossplay (app, platform, since) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING", params![id, platform, now as i64])?;
             }
             note(tx, &app, by, "version added", &format!("{}, {}", facts.called(), facts.proof()), now)?;
-            Ok(Patch { id: made, platform: platform.into(), facts, state: "waiting".into(), reason: String::new(), made: now, decided: None, seal: String::new(), approved: None })
+            let mut p = Patch { id: made, platform: platform.into(), facts, state: "waiting".into(), reason: String::new(), made: now, decided: None, seal: String::new(), approved: None };
+            if self.unasked() {
+                p.state = self.approve_version(tx, &app, &p, &all, now)?.into();
+                (p.decided, p.approved) = (Some(now), Some(now));
+                note(tx, &app, &Actor::itself(), UNASKED, &p.facts.called(), now)?;
+            }
+            Ok(p)
         })
+    }
+
+    /// `p` in the place of the one players had: its state now. `all`: the app's versions.
+    fn approve_version(&self, tx: &Transaction, app: &App, p: &Patch, all: &[Patch], now: u64) -> Done<&'static str> {
+        if app.state() == "banned" {
+            return Err(no(409, "APP_STATE", format!("{} is banned", app.id)));
+        }
+        // Under a seal, players keep the one before until this one has it.
+        let state = if self.seal_key().is_some() && !self.unasked() { "unsealed" } else { "approved" };
+        for old in all.iter().filter(|o| o.id != p.id && o.platform == p.platform && o.facts.game() == p.facts.game()) {
+            if old.is("unsealed") || (old.is("approved") && state == "approved") {
+                decide(tx, old.id, "replaced", "", old.decided.unwrap_or(now))?;
+            }
+        }
+        decide(tx, p.id, state, "", now)?;
+        tx.execute("UPDATE app_patches SET approved = ?2 WHERE id = ?1", params![p.id, now as i64])?;
+        Ok(state)
+    }
+
+    /// What waited for an operator, or for its seal, when the network stopped asking for them.
+    pub(crate) fn patches_let_through(&self, tx: &Transaction, now: u64) -> Done<usize> {
+        let mut n = 0;
+        for id in tx.query("SELECT DISTINCT app FROM app_patches WHERE state IN ('waiting', 'unsealed') ORDER BY app", (), |r| r.get::<String>(0))? {
+            let app = find(tx, &id)?;
+            if app.state() == "banned" {
+                continue;
+            }
+            // The oldest first: the newest of a game is the one that stays.
+            while let Some(p) = patches_of(tx, &id)?.into_iter().rev().find(|p| p.is("waiting") || p.is("unsealed")) {
+                self.approve_version(tx, &app, &p, &patches_of(tx, &id)?, now)?;
+                note(tx, &app, &Actor::itself(), UNASKED, &p.facts.called(), now)?;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     /// `earlier`: with the one that is withdrawn also every version before it.
@@ -709,16 +753,7 @@ impl Registry {
             let same = |state: &'static str| all.iter().filter(move |o| o.id != patch && o.platform == p.platform && o.facts.game() == p.facts.game() && o.is(state));
             let word = match act {
                 Act::Approve => {
-                    if app.state() == "banned" {
-                        return Err(no(409, "APP_STATE", format!("{} is banned", app.id)));
-                    }
-                    // Under a seal, players keep the one before until this one has it.
-                    let state = if self.seal_key().is_some() { "unsealed" } else { "approved" };
-                    for old in same("unsealed").chain(same("approved").filter(|_| state == "approved")) {
-                        decide(tx, old.id, "replaced", "", old.decided.unwrap_or(now))?;
-                    }
-                    decide(tx, patch, state, "", now)?;
-                    tx.execute("UPDATE app_patches SET approved = ?2 WHERE id = ?1", params![patch, now as i64])?;
+                    self.approve_version(tx, &app, p, &all, now)?;
                     "version approved"
                 }
                 Act::Refuse => {
@@ -771,8 +806,7 @@ impl Registry {
                 decide(tx, old.id, "replaced", "", old.decided.unwrap_or(now))?;
             }
             tx.execute("UPDATE app_patches SET state = 'approved', seal = ?2 WHERE id = ?1", params![p.id, seal])?;
-            let by = Actor { discord: String::new(), uid: String::new(), role: Role::Operator };
-            note(tx, &app, &by, "version sealed", &p.facts.called(), now)
+            note(tx, &app, &Actor::itself(), "version sealed", &p.facts.called(), now)
         })
     }
 
@@ -849,7 +883,7 @@ impl Registry {
                 out.push(whole("paused", no.message));
             } else {
                 let picture = self.icon(&app);
-                let sealed = |p: &&Patch| self.seal_key().is_none_or(|key| p.facts.has_seal(&app.id, key, &p.seal));
+                let sealed = |p: &&Patch| self.unasked() || self.seal_key().is_none_or(|key| p.facts.has_seal(&app.id, key, &p.seal));
                 out.extend(patches.iter().filter(|p| p.is("approved")).filter(sealed).map(|p| {
                     let mut entry = json!({
                         "state": "ok", "app": app.id, "name": app.title(), "about": app.face()[1], "developer": app.developer, "verified": app.verified(),
@@ -1115,6 +1149,63 @@ mod tests {
             let word = |p: &Value, k: &str| p[k].as_str().unwrap_or("-").to_string();
             (v.as_array().unwrap().iter().map(|p| format!("{} {} {}", word(p, "state"), word(p, "scope"), word(p, "version"))).collect(), v)
         }
+    }
+
+    /// `[apps] approval = false`: no operator, no seal, and yet a version can be taken back.
+    #[test]
+    fn where_nobody_approves_everything_goes_through() {
+        let t = start();
+        t.r.seal_key.set(seal::tests::key(5).public()).unwrap();
+        t.r.unasked.store(true, std::sync::atomic::Ordering::Relaxed);
+        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        // It stays in test until its developer wants it out, and until nothing is missing.
+        assert_eq!(code(t.r.act_on_app("starblazer", AppAct::Ask, "", &t.dev, None, 11)), "APP_NOT_READY");
+        t.r.change_app("starblazer", &sources(), &t.dev, 10).unwrap();
+        t.r.set_app_image("starblazer", &png(256), &t.dev, 10).unwrap();
+        assert_eq!(t.add(facts("0.3.0")).unwrap().state, "approved");
+        assert!(t.told().0.is_empty(), "not of one in test");
+        let app = t.r.act_on_app("starblazer", AppAct::Ask, "", &t.dev, None, 11).unwrap();
+        assert_eq!((app.state(), app.asked), ("public", None));
+        assert_eq!(t.told().0, ["ok - 0.3.0"], "without a seal");
+        // The next version and a new name are there at once.
+        let next = t.add(facts("0.4.0")).unwrap();
+        t.r.change_app("starblazer", &fields("Star Blazer Two"), &t.dev, 30).unwrap();
+        let (list, v) = t.told();
+        assert_eq!((list, v[0]["name"].as_str()), (vec!["ok - 0.4.0".to_string()], Some("Star Blazer Two")));
+        let app = t.r.app("starblazer").unwrap().unwrap();
+        assert_eq!((app.looked >= app.changed, app.patches_waiting), (true, 0));
+        let history: Vec<String> = t.r.app_history("starblazer", "").unwrap().into_iter().map(|l| format!("{} {}", l.role, l.what)).take(3).collect();
+        assert_eq!(history, ["developer changed", "operator version out without an approval", "developer version added"]);
+        // An operator still stops what is wrong.
+        t.r.act_on_patch("starblazer", next.id, Act::Withdraw, "It breaks saves.", false, &t.moderator, 31).unwrap();
+        assert_eq!(t.told().0, ["withdrawn version -"]);
+        assert_eq!(code(t.add(facts("0.4.0"))), "PATCH_THERE");
+        t.r.act_on_app("starblazer", AppAct::Ban, "It steals.", &t.boss, None, 32).unwrap();
+        assert_eq!(code(t.add(facts("0.5.0"))), "APP_BANNED");
+    }
+
+    /// The network stops asking while things wait, and starts to ask again.
+    #[test]
+    fn what_waited_goes_through_when_nobody_asks_any_more() {
+        let t = public();
+        t.r.seal_key.set(seal::tests::key(5).public()).unwrap();
+        t.out("0.3.0"); // approved, and without its seal
+        t.add(facts("0.4.0")).unwrap();
+        t.r.change_app("starblazer", &fields("Star Blazer Two"), &t.dev, 30).unwrap();
+        t.r.make_app("moonrace", &fields("Moon Race"), &t.dev, 5, 10).unwrap(); // never asked
+        assert_eq!((t.told().0.len(), t.r.let_through(&[], 40).unwrap()), (0, 0));
+        t.r.unasked.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(t.r.let_through(&[], 41).unwrap(), 3, "a change and two versions");
+        let (list, v) = t.told();
+        assert_eq!((list, v[0]["name"].as_str(), v[0]["verified"].as_bool()), (vec!["ok - 0.4.0".to_string()], Some("Star Blazer Two"), Some(false)));
+        assert_eq!((t.r.app("moonrace").unwrap().unwrap().state(), t.r.let_through(&[], 42).unwrap()), ("test", 0));
+        // Whoever runs the network is a developer it knows.
+        let discord = t.dev.discord.clone();
+        t.r.let_through(&[discord], 43).unwrap();
+        assert_eq!(t.told().1[0]["verified"], true);
+        // Asked again: what is out without a seal waits for one, and a new version waits for both.
+        t.r.unasked.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(t.told().0.is_empty() && t.add(facts("0.5.0")).unwrap().state == "waiting");
     }
 
     #[test]

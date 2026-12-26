@@ -169,7 +169,7 @@ async fn public_list(State(a): State<Accounts>, ConnectInfo(peer): ConnectInfo<s
         None => {
             let r = a.registry();
             let list = r.apps()?.iter().map(|app| Ok(app.told(&r.app_servers(&app.id)?))).collect::<Result<Vec<_>, crate::apps::Refused>>()?;
-            let text = Bytes::from(json!({"apps": list}).to_string());
+            let text = Bytes::from(json!({"apps": list, "approval": !r.unasked()}).to_string());
             *apps_of(&a).list.lock().unwrap() = Some((now, text.clone()));
             text
         }

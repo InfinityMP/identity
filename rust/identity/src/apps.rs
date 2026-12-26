@@ -22,6 +22,8 @@
 //! What players see of an app, its name, its description, its picture, its authors and its links, is what an operator last
 //! looked at: a public app that takes another's name shows it to nobody before.
 //!
+//! With `[apps] approval = false` nobody looks first: an app is public when its developer asks for it, and what changes is seen at once.
+//!
 //! This file has the rules and the tables; [`crate::site`] the calls the network's site makes.
 
 use std::collections::{BTreeMap, HashMap};
@@ -122,6 +124,13 @@ pub struct Actor {
     pub role: Role,
 }
 
+impl Actor {
+    /// The network, with nobody in particular.
+    pub(crate) fn itself() -> Self {
+        Self { discord: String::new(), uid: String::new(), role: Role::Operator }
+    }
+}
+
 /// What is known of who moderates.
 #[derive(Clone, Copy)]
 struct Known {
@@ -147,6 +156,8 @@ pub struct Apps {
     pub per_developer: usize,
     /// What operators approve needs a seal by this key ([`crate::seal`]).
     pub seal_key: Option<String>,
+    /// Everything is approved as it comes ([`config::AppsCfg::approval`]).
+    pub unasked: bool,
     programs: Vec<Program>,
     /// The games the network has already ([`crate::first_apps`]) aren't in: until they are, nobody else makes an app, or one of
     /// their ids would be gone.
@@ -196,6 +207,7 @@ impl Apps {
             unnamed_for: cfg.unnamed_for.clone(),
             sign_in_needs_key: !cfg.unnamed_sign_in,
             seal_key: cfg.seal_key.as_deref().map(public_key).transpose().map_err(|_| "apps.seal_key is the public key that `identity-server seal new-key` showed")?,
+            unasked: !cfg.approval,
             testers: cfg.testers,
             per_developer: cfg.per_developer,
             ..Self::default()
@@ -1101,13 +1113,59 @@ impl Registry {
                 app.changes(now);
                 save(tx, &app)?;
                 note(tx, &app, by, "changed", &changed.join("; "), now)?;
+                self.seen_at_once(tx, &mut app, now)?;
             }
             Ok(app)
         })
     }
 
     pub fn set_app_image(&self, id: &str, bytes: &[u8], by: &Actor, now: u64) -> Done<App> {
-        self.apps_tx(|tx| Self::set_app_image_in(tx, id, bytes, by, now))
+        self.apps_tx(|tx| {
+            let mut app = Self::set_app_image_in(tx, id, bytes, by, now)?;
+            self.seen_at_once(tx, &mut app, now)?;
+            Ok(app)
+        })
+    }
+
+    /// Nobody looks at anything first.
+    pub(crate) fn unasked(&self) -> bool {
+        self.unasked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What changed of a public app is what players see, where nobody looks at it first.
+    fn seen_at_once(&self, tx: &Transaction, app: &mut App, now: u64) -> Done<()> {
+        if self.unasked() && app.public.is_some() && app.looked < app.changed {
+            app.seen(tx, now)?;
+            save(tx, app)?;
+        }
+        Ok(())
+    }
+
+    /// At start: whoever runs the network is a developer it knows, and where nobody approves anything, nothing waits for it. How much
+    /// was let through.
+    pub fn let_through(&self, operators: &[String], now: u64) -> Done<usize> {
+        self.apps_tx(|tx| {
+            for o in operators {
+                tx.execute(
+                    "INSERT INTO verified_developers (uid, at, who) SELECT uid, ?2, ?1 FROM profiles WHERE discord_id = ?1 ON CONFLICT DO NOTHING",
+                    params![o, now as i64],
+                )?;
+            }
+            if !self.unasked() {
+                return Ok(0);
+            }
+            let mut n = 0;
+            for mut app in app_where(tx, "WHERE a.public IS NOT NULL OR a.asked IS NOT NULL ORDER BY a.asked, a.id", ())? {
+                if app.asked.is_some() && app.state() == "test" {
+                    // One that lacks something, or whose name somebody else has by now, goes on waiting: its developer reads why when they ask again.
+                    n += usize::from(Self::act_on_app_in(tx, &app.id, Act::Approve, "", &Actor::itself(), None, now).is_ok());
+                } else if app.public.is_some() && app.looked < app.changed {
+                    self.seen_at_once(tx, &mut app, now)?;
+                    n += 1;
+                }
+            }
+            Ok(n + self.patches_let_through(tx, now)?)
+        })
     }
 
     pub(crate) fn set_app_image_in(tx: &Transaction, id: &str, bytes: &[u8], by: &Actor, now: u64) -> Done<App> {
@@ -1311,7 +1369,13 @@ impl Registry {
 
     /// `as_of`: when it had last changed for whoever approves it or looks at it. It is not what they saw if it changed since.
     pub fn act_on_app(&self, id: &str, act: Act, why: &str, by: &Actor, as_of: Option<u64>, now: u64) -> Done<App> {
-        self.apps_tx(|tx| Self::act_on_app_in(tx, id, act, why, by, as_of, now))
+        self.apps_tx(|tx| {
+            let app = Self::act_on_app_in(tx, id, act, why, by, as_of, now)?;
+            if act == Act::Ask && self.unasked() {
+                return Self::act_on_app_in(tx, id, Act::Approve, "", &Actor::itself(), None, now);
+            }
+            Ok(app)
+        })
     }
 
     pub(crate) fn act_on_app_in(tx: &Transaction, id: &str, act: Act, why: &str, by: &Actor, as_of: Option<u64>, now: u64) -> Done<App> {
@@ -1375,7 +1439,7 @@ impl Registry {
                 addresses_free(tx, &app)?;
                 (app.public, app.asked) = (Some(now), None);
                 app.seen(tx, now)?;
-                "approved"
+                if by.discord.is_empty() { "made public without an approval" } else { "approved" }
             }
             Act::Refuse => {
                 may(&[Role::Operator])?;
