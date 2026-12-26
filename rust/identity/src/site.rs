@@ -15,8 +15,8 @@
 //! configuration, and moderators those whom Discord says have the role. Whoever gives something away or changes an app needs
 //! `accessToken` too, from a Discord sign-in just made, and Discord is asked whose it is: a player who lets an app play as
 //! them, a developer who makes or changes one, a moderator, an operator. So with the site's token alone somebody reads what
-//! is there, signs a player out of an app, puts them among an app's testers, appeals, and asks for an app's approval,
-//! pauses it or ends such a pause as its developer. Nothing more.
+//! is there, signs a player out of an app, puts them among an app's testers, appeals, takes back the question for an app's
+//! approval, and pauses it or ends such a pause as its developer. Nothing more.
 //!
 //! - `GET|POST authorize`: an app's sign-in ([`crate::oauth`]) as its player reads it, and their answer.
 //! - `GET|POST gamertag`: a gamertag for a Discord account that has none, with no app about.
@@ -774,7 +774,7 @@ async fn act(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Js
     from_site(&a, &h, &b.discord_id)?;
     let what = Act::read(&b.what).ok_or_else(|| error(StatusCode::BAD_REQUEST, "BAD_ACTION", "there is no such thing to do"))?;
     let by = actor(&a, &b.discord_id, b.r#as).await?;
-    if by.role != Role::Developer || what == Act::Delete {
+    if by.role != Role::Developer || matches!(what, Act::Delete | Act::Ask) {
         proven(&a, &b.discord_id, b.access_token.as_deref()).await?;
     }
     let app = a.registry().act_on_app(&id, what, &b.reason, &by, b.changed, a.now() / 1000)?;
@@ -796,12 +796,12 @@ struct PatchBody {
     patch: crossplay::Content,
 }
 
-/// `201 {"patch"}`: it waits for an operator.
+/// `201 {"patch"}`: it waits for an operator, unless nobody approves anything.
 async fn patch_add(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<PatchBody>) -> Answer {
     let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
     let patch = a.registry().add_patch(&id, &b.platform, b.patch, &by, a.now() / 1000)?;
     apps_of(&a).changed();
-    eprintln!("identity: app {id}: a patch waits for {}, version {}", patch.platform, patch.facts.version());
+    eprintln!("identity: app {id}: a patch for {}, version {}: {}", patch.platform, patch.facts.version(), patch.state);
     Ok((StatusCode::CREATED, no_store(json!({"patch": patch}))).into_response())
 }
 
@@ -873,7 +873,7 @@ async fn test_shown(State(a): State<Accounts>, h: HeaderMap, Path(code): Path<St
     let me = player(&a, &q.discord_id).ok();
     let [name, description, image] = app.face();
     Ok(no_store(json!({
-        "app": {"id": app.id, "name": name, "kind": app.kind, "description": description, "image": image, "developer": app.developer, "state": app.state()},
+        "app": {"id": app.id, "name": name, "kind": app.kind, "description": description, "image": image, "developer": app.developer, "verified": app.verified(), "state": app.state()},
         "player": me.as_ref().map(|(name, _)| name),
         "tests": me.is_some_and(|(_, uid)| a.registry().is_tester(&app, &uid)),
     })))

@@ -203,7 +203,7 @@ impl Idp {
     async fn publish_app(&self, developer: &str, app: &str) {
         self.picture_of(developer, app, png(256), &format!("access-{developer}")).await.ok();
         for (who, role, what) in [(developer, "developer", "ask"), (BOSS, "operator", "approve")] {
-            self.site(who, &format!("apps/{app}/act"), json!({"as": role, "what": what, "reason": ""})).await.ok();
+            self.site(who, &format!("apps/{app}/act"), json!({"as": role, "what": what, "reason": ""})).await.ok(); // both with a sign-in just made
         }
     }
 
@@ -479,6 +479,7 @@ async fn the_site_s_token_alone_gives_no_power() {
             (DEV, "apps/starblazer/test-link", json!({})),
             (DEV, "apps/starblazer/testers/end", json!({"name": "Ana"})),
             (DEV, "apps/starblazer/act", json!({"as": "developer", "what": "delete"})),
+        (DEV, "apps/starblazer/act", json!({"as": "developer", "what": "ask"})),
             (BOSS, "apps/starblazer", json!({"fields": {"name": "Official"}})),
             (BOSS, "apps/starblazer/act", json!({"as": "operator", "what": "approve"})),
             (BOSS, "apps/starblazer/act", json!({"as": "operator", "what": "pause", "reason": "Because I say so."})),

@@ -488,7 +488,8 @@ const APP: &str = concat!(
     a.rooms, a.servers, a.game_source, a.server_source, a.records, a.public, a.asked, a.looked, a.hold, a.hold_role, a.hold_who, a.hold_reason,
     a.hold_at, a.test_code, a.created, a.changed, EXISTS (SELECT 1 FROM developers d WHERE ",
     ban_of!("a.owner"),
-    "), a.seen_name, a.seen_description, a.seen_image, EXISTS (SELECT 1 FROM verified_developers v WHERE v.uid = a.owner),
+    "), a.seen_name, a.seen_description, a.seen_image, (EXISTS (SELECT 1 FROM verified_developers v WHERE v.uid = a.owner)
+        OR EXISTS (SELECT 1 FROM network_operators o JOIN profiles p ON p.discord_id = o.discord WHERE p.uid = a.owner)),
     (SELECT string_agg(c.platform, ',' ORDER BY c.platform) FROM app_crossplay c WHERE c.app = a.id
          AND EXISTS (SELECT 1 FROM app_patches p WHERE p.app = c.app AND p.platform = c.platform AND p.state = 'approved')),
     (SELECT COUNT(*) FROM app_patches p WHERE p.app = a.id AND p.state = 'waiting'), a.form, a.steamgriddb, a.authors, a.seen_more FROM apps a"
@@ -1141,15 +1142,13 @@ impl Registry {
         Ok(())
     }
 
-    /// At start: whoever runs the network is a developer it knows, and where nobody approves anything, nothing waits for it. How much
-    /// was let through.
+    /// At start: whoever runs the network is a developer it knows, as long as they run it, and where nobody approves anything, nothing
+    /// waits for it. How much was let through.
     pub fn let_through(&self, operators: &[String], now: u64) -> Done<usize> {
         self.apps_tx(|tx| {
+            tx.execute("DELETE FROM network_operators", ())?;
             for o in operators {
-                tx.execute(
-                    "INSERT INTO verified_developers (uid, at, who) SELECT uid, ?2, ?1 FROM profiles WHERE discord_id = ?1 ON CONFLICT DO NOTHING",
-                    params![o, now as i64],
-                )?;
+                tx.execute("INSERT INTO network_operators (discord) VALUES (?1) ON CONFLICT DO NOTHING", [o])?;
             }
             if !self.unasked() {
                 return Ok(0);
@@ -1158,7 +1157,11 @@ impl Registry {
             for mut app in app_where(tx, "WHERE a.public IS NOT NULL OR a.asked IS NOT NULL ORDER BY a.asked, a.id", ())? {
                 if app.asked.is_some() && app.state() == "test" {
                     // One that lacks something, or whose name somebody else has by now, goes on waiting: its developer reads why when they ask again.
-                    n += usize::from(Self::act_on_app_in(tx, &app.id, Act::Approve, "", &Actor::itself(), None, now).is_ok());
+                    match Self::act_on_app_in(tx, &app.id, Act::Approve, "", &Actor::itself(), None, now) {
+                        Ok(_) => n += 1,
+                        Err(e) if e.status.is_server_error() => return Err(e),
+                        Err(e) => eprintln!("identity: app {}: not public yet: {}", app.id, e.message),
+                    }
                 } else if app.public.is_some() && app.looked < app.changed {
                     self.seen_at_once(tx, &mut app, now)?;
                     n += 1;
@@ -1541,6 +1544,9 @@ impl Registry {
             let done = if yes {
                 tx.execute("INSERT INTO verified_developers (uid, at, who) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING", params![uid, now as i64, by.discord])?
             } else {
+                if tx.query("SELECT 1 FROM network_operators o JOIN profiles p ON p.discord_id = o.discord WHERE p.uid = ?1", [uid], |r| r.get::<i64>(0))?.len() > 0 {
+                    return Err(no(409, "DEVELOPER_OPERATES", "they run this network, so it trusts them"));
+                }
                 tx.execute("DELETE FROM verified_developers WHERE uid = ?1", [uid])?
             };
             if done > 0 {

@@ -127,6 +127,7 @@ async fn main() {
         .with_discord(Some(Arc::new(links)))
         .with_oauth(Some(Arc::new(oauth.with_rules_page(rules))))
         .with_apps(Some(Arc::new(apps)));
+    accounts.registry().let_through(&[PEOPLE[2].0.into()], now_ms() / 1000).unwrap();
     let provider = Provider::new(accounts, Issuer::new(&url, "id1", SigningKey::from_bytes(&[7; 32]), 600), "Made-up network");
 
     println!("Identity Provider on {url}, for the site {site}\nthe site's token: {SITE_TOKEN}\nthe bot's token:  {LINK_TOKEN}\nits launcher's key: {HUB}");

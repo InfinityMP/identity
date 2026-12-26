@@ -700,8 +700,9 @@ impl Registry {
                 decide(tx, old.id, "replaced", "", old.decided.unwrap_or(now))?;
             }
         }
-        decide(tx, p.id, state, "", now)?;
-        tx.execute("UPDATE app_patches SET approved = ?2 WHERE id = ?1", params![p.id, now as i64])?;
+        // One that only lacked its seal was approved then, not now.
+        decide(tx, p.id, state, "", p.decided.filter(|_| p.is("unsealed")).unwrap_or(now))?;
+        tx.execute("UPDATE app_patches SET approved = COALESCE(approved, ?2) WHERE id = ?1", params![p.id, now as i64])?;
         Ok(state)
     }
 
@@ -716,7 +717,7 @@ impl Registry {
             // The oldest first: the newest of a game is the one that stays.
             while let Some(p) = patches_of(tx, &id)?.into_iter().rev().find(|p| p.is("waiting") || p.is("unsealed")) {
                 self.approve_version(tx, &app, &p, &patches_of(tx, &id)?, now)?;
-                note(tx, &app, &Actor::itself(), UNASKED, &p.facts.called(), now)?;
+                note(tx, &app, &Actor::itself(), if p.is("unsealed") { "version out without a seal" } else { UNASKED }, &p.facts.called(), now)?;
                 n += 1;
             }
         }
@@ -1199,10 +1200,19 @@ mod tests {
         let (list, v) = t.told();
         assert_eq!((list, v[0]["name"].as_str(), v[0]["verified"].as_bool()), (vec!["ok - 0.4.0".to_string()], Some("Star Blazer Two"), Some(false)));
         assert_eq!((t.r.app("moonrace").unwrap().unwrap().state(), t.r.let_through(&[], 42).unwrap()), ("test", 0));
-        // Whoever runs the network is a developer it knows.
+        // What an operator had approved, and only lacked its seal, keeps the day it was.
+        let mut history: Vec<String> = t.r.app_history("starblazer", "").unwrap().into_iter().map(|l| l.what).take(2).collect();
+        history.reverse();
+        assert_eq!(history, ["version out without a seal", "version out without an approval"]);
+        let approved = |version: &str| t.r.patches("starblazer").unwrap().into_iter().find(|p| p.facts.version() == version).unwrap().approved;
+        assert_eq!((approved("0.3.0"), approved("0.4.0")), (Some(21), Some(41)));
+        // Whoever runs the network is a developer it knows, for as long as they do.
         let discord = t.dev.discord.clone();
         t.r.let_through(&[discord], 43).unwrap();
         assert_eq!(t.told().1[0]["verified"], true);
+        assert_eq!(code(t.r.verify_developer(&t.dev.uid, false, &t.boss, 43)), "DEVELOPER_OPERATES");
+        t.r.let_through(&[], 44).unwrap();
+        assert_eq!(t.told().1[0]["verified"], false);
         // Asked again: what is out without a seal waits for one, and a new version waits for both.
         t.r.unasked.store(false, std::sync::atomic::Ordering::Relaxed);
         assert!(t.told().0.is_empty() && t.add(facts("0.5.0")).unwrap().state == "waiting");

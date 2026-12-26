@@ -188,6 +188,9 @@ pub(crate) const APPS: &str = "
         who     TEXT NOT NULL,
         reason  TEXT NOT NULL
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS network_operators ( -- as the settings had them at the last start: developers it knows
+        discord TEXT PRIMARY KEY
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS verified_developers ( -- an operator knows who they are
         uid TEXT PRIMARY KEY,
         at  INTEGER NOT NULL,

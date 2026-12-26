@@ -402,8 +402,8 @@ and `platforms`, where players can get something of it: `pc` ("Files for the PC"
 Operators are in this configuration, and moderators are who Discord says has `moderator_role`. Whoever changes an app, moderates
 or lets an app play as them needs the access token of a Discord sign-in made at that moment (within the hour), which the Identity
 Provider checks with Discord. So whoever stole the site's token reads what is there, and can sign players out of apps, put them
-among an app's testers, write an appeal, or ask for an approval (without approvals: make an app in test public), pause and end a pause as the app's developer. They approve
-nothing, change no app, get no key and play as nobody.
+among an app's testers, write an appeal, take back the question for an approval, or pause and end a pause as the app's developer. They approve
+nothing, make nothing public, change no app, get no key and play as nobody.
 
 **The games a network has already.** `first_apps` names a file of them, so that turning `[apps]` on doesn't start with a form for
 each. They are entered at start, as an operator would, all of them or none, and the log tells each one's app key. One whose id is
@@ -544,7 +544,7 @@ A reader skips an entry that it doesn't know: one with another `state`, or witho
 - `GET /identity/v1/crossplay/pictures/<picture>.png` is the app's picture, made anew here: 256 by 256, 8 bits, without anything else in the
   file, and always under 270 KB. `picture` is its SHA-256, and `""` if there is none.
 
-**A verified developer** (`verified`) is one that an operator knows and trusts. It is set by hand, on a gamertag, and goes with a ban. It says who
+**A verified developer** (`verified`) is one that an operator knows and trusts. It is set by hand, on a gamertag, and goes with a ban; `operators` have it anyway. It says who
 somebody is, not that what they make is safe.
 
 ## Files for the PC
@@ -624,11 +624,14 @@ to their hashes, names and limits are checked, operators and moderators pause ap
 which versions nobody approved. `GET /identity/v1/apps` has `"approval": false` beside its list, so that a site says the right thing.
 
 Players should then know what they get. `verified` in the lists, and in what the site is told of an app, is `true` only for the developers whom an operator trusts
-(on the site, or `POST /identity/v1/site/developers`). Whoever is in `operators` is one of them from the start. For everybody else's apps, a launcher and a sign-in page should say that
+(on the site, or `POST /identity/v1/site/developers`). Whoever is in `operators` is one of them, for as long as they are there. For everybody else's apps, a launcher and a sign-in page should say that
 the network didn't check them.
 
 This gives up what the seal is for: whoever gets into the server, or into a developer's Discord account, can then give players any file they like. To go back,
-set `approval = true`. With a `seal_key`, versions without a seal are off the lists from then on, until they are sealed.
+set `approval = true`. With a `seal_key`, versions without a seal are off the lists from then on, until they are sealed. Nothing
+waits for an approval that went out without one, and `identity-server seal` lists those versions like any other: an app's history says which nobody looked at, so look at them before you seal.
+
+Set `approval = false` only once the launcher and the console's app that players have take entries without a seal: older ones leave such an app out, also where they had a version of it before.
 
 ## The seal
 
