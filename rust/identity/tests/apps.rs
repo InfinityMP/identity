@@ -525,7 +525,7 @@ async fn keys_are_replaced_while_players_update() {
     // The secret the same way: the next one is there before the old one ends. Without any, the app has no servers.
     assert!(t.site(DEV, "apps/starblazer/secrets", json!({})).await.ok()["secretKey"].as_str().unwrap().starts_with("secret_starblazer_"));
     let secrets = t.site_get(DEV, "apps/starblazer").await.ok()["serverKeys"].clone();
-    for (secret, then) in [(&secrets[0], "ok"), (&secrets[1], "SERVER_NOT_REGISTERED")] {
+    for (secret, then) in [(&secrets[0], "ok"), (&secrets[1], "APP_HAS_NO_SECRET")] {
         assert_eq!(t.site(DEV, "apps/starblazer/secrets/end", json!({"id": secret["id"]})).await.status, StatusCode::NO_CONTENT);
         assert_eq!(t.pass(&here, OURS, Some("starblazer")).await, then);
     }
@@ -545,9 +545,12 @@ async fn anyone_s_server_is_not_another_game_s() {
     let fields = json!({"name": "Moon Racer", "contact": "dev@example.net", "description": "Karts.", "servers": "anyone", "records": records,
         "gameSource": "https://git.example.net/moon", "serverSource": "https://git.example.net/moon-server", "steamgriddb": 1234});
     t.site(DEV, "apps", json!({"id": "moonracer", "fields": fields})).await.ok();
-    // Until it is public, naming an address takes it from nobody.
+    // Until it is public, naming an address takes it from nobody. Nor does it when anybody at all can have typed it: it may be the
+    // server of another app, whose address nobody told us.
     assert_eq!(t.pass(&here, records, Some("starblazer")).await, "ok");
     t.publish_app(DEV, "moonracer").await;
+    assert_eq!(t.pass(&here, records, Some("starblazer")).await, "ok");
+    assert_eq!(t.site(BOSS, "developers", json!({"app": "moonracer", "verified": true})).await.status, StatusCode::NO_CONTENT);
     for (what, aud) in [("its records", records), ("the same", "https://Records.moonracer.example"), ("the network's own", ISS), ("the site", SITE)] {
         assert_eq!(t.pass(&here, aud, Some("starblazer")).await, "SERVER_NOT_REGISTERED", "{what}");
     }
@@ -1242,6 +1245,33 @@ async fn a_whole_game_fits_into_its_infinity_json() {
     assert_eq!(add("0.1.0", of(128 << 10)).await.status, StatusCode::CREATED);
     assert_eq!(add("0.2.0", of((128 << 10) + 1)).await.code(), "PATCH_INVALID", "and it is told");
     assert_eq!(add("0.3.0", of(1 << 20)).await.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+/// The site looks for the latest release of those who named a repository, and brings what it found with nobody there.
+#[tokio::test]
+async fn the_site_brings_the_latest_release() {
+    let t = idp(Some(apps()), &[]);
+    t.star_blazer().await;
+    let source = json!({"repo": "dev/blazer", "number": 7, "windows": "blazer-*.zip", "linux": ""});
+    let body = json!({"source": source});
+    assert_eq!(t.site_alone(DEV, "apps/starblazer/releases", body.clone()).await.code(), "SIGN_IN_AGAIN");
+    assert_eq!(t.site(PLAYER, "apps/starblazer/releases", body.clone()).await.code(), "APP_NOT_FOUND");
+    assert_eq!(t.site_get(DEV, "apps/starblazer").await.ok()["releases"], Value::Null);
+    assert_eq!(t.site(DEV, "apps/starblazer/releases", body).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(t.site_get(DEV, "apps/starblazer").await.ok()["releases"], source);
+    for token in ["", STATS_TOKEN] {
+        assert_eq!(t.get("site/releases", token).await.status, StatusCode::UNAUTHORIZED);
+    }
+    let of = t.get("site/releases", SITE_TOKEN).await.ok();
+    assert_eq!(of, json!({"releases": [{"app": "starblazer", "repo": "dev/blazer", "number": 7, "windows": "blazer-*.zip", "linux": "", "tag": ""}]}));
+    let said = json!({"system": "manifest", "name": "infinity.json", "size": MANIFEST.len(), "sha256": sha256(MANIFEST)});
+    let file = json!({"system": "windows-x64", "name": "blazer-0.3.0.zip", "size": 4000, "sha256": "a".repeat(64)});
+    let found = json!({"number": 7, "patch": {"repo": "dev/blazer", "tag": "v0.3.0", "version": "0.3.0", "files": [said, file], "manifest": MANIFEST}});
+    let latest = async |token: &str| t.post("site/apps/starblazer/releases/latest", token, found.clone()).await;
+    assert_eq!(latest(STATS_TOKEN).await.status, StatusCode::UNAUTHORIZED);
+    let made = latest(SITE_TOKEN).await;
+    assert_eq!((made.status, made.json()["patch"]["state"].as_str()), (StatusCode::CREATED, Some("waiting")), "an operator looks at it, on a network where one does");
+    assert_eq!(t.get("site/releases", SITE_TOKEN).await.ok()["releases"][0]["tag"], "v0.3.0");
 }
 
 /// Files for the PC take the same way, from the form to the launcher's list.

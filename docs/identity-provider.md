@@ -371,15 +371,16 @@ device's own key as it always did, until `unnamed_sign_in = false` (`403 APP_REQ
 
 **Passes.** `POST tokens` signs one for a game when its app is open and the player may play it, for a room's address if it has rooms,
 its records server's, the player's own business with the Identity Provider (`https://me.infinity.invalid`), and any server's address:
-where an app's servers are, the directory knows and nobody says here. Not where another public app is known to have its records or a server
-(one that was there before the apps, "The games a network has already"), nor for an app without servers (`none`, or `listed` with every
-secret ended), and never for the Identity Provider's own names or `site_url`. An app whose servers are all known ones, and that has no secret,
+where an app's servers are, the directory knows and nobody says here. Not where another public app is known to have a server (one that was
+there before the apps, "The games a network has already") or where a verified developer has their records: what anybody else types as their records server keeps nobody from
+playing, for it may be somebody else's. Nor for an app without servers (`none`, or `listed` with every
+secret ended: `APP_HAS_NO_SECRET`), and never for the Identity Provider's own names or `site_url`. An app whose servers are all known ones, and that has no secret,
 gets passes for those alone. **So a server has to look at the `game` of a pass itself** (`Claims::for_game`): without that, another
 game's players walk in, and whoever made that game can send them. An address belongs to the first public app that enters it (`409
-ADDRESS_TAKEN` for the next, also when an operator approves one); nobody proves that it is theirs, so an operator can enter it for its owner. A banned app holds none, and its ban ends (`409 ADDRESS_TAKEN` too) only when nobody else has what it had. This compares the
+ADDRESS_TAKEN` for the next, also when an operator approves one); nobody proves that it is theirs, so an operator can change that app's fields and enter it for its owner. A banned app holds none, and its ban ends (`409 ADDRESS_TAKEN` too) only when nobody else has what it had. This compares the
 text, but for upper and lower case: the same server by another name, port or number is another address, whose passes are no
 good at a server that takes its own address alone. Else `403` with `APP_UNKNOWN`, `APP_PAUSED`, `APP_BANNED`,
-`APP_TEST_ONLY` or `SERVER_NOT_REGISTERED`, and a sentence the game can show. A pause puts nobody out of a match: passes run
+`APP_TEST_ONLY`, `APP_HAS_NO_SECRET` or `SERVER_NOT_REGISTERED`, and a sentence the game can show. A pause puts nobody out of a match: passes run
 out within minutes. `appKey` in the call, which a game sends when `POST presence` answered `"apps": true`, is the copy's own app
 key: once that has ended, `403 APP_KEY_ENDED`. The app somebody signed in with counts as well: nobody plays
 anything with a key from a launcher that the network has no more.
@@ -405,11 +406,13 @@ Operators are in this configuration, and moderators are who Discord says has `mo
 or lets an app play as them needs the access token of a Discord sign-in made at that moment (within the hour), which the Identity
 Provider checks with Discord. So whoever stole the site's token reads what is there, and can sign players out of apps, put them
 among an app's testers, write an appeal, take back the question for an approval, or pause and end a pause as the app's developer. They approve
-nothing, make nothing public, change no app, get no key and play as nobody.
+nothing, make nothing public, change no app, get no key and play as nobody. But they can bring a version of an app whose developer named a repository
+("Files for the PC"), for that is the site's to do with nobody there. Where an operator approves versions it waits for one; without approvals players get it.
 
 **The games a network has already.** `first_apps` names a file of them, so that turning `[apps]` on doesn't start with a form for
 each. They are entered at start, as an operator would, all of them or none, and the log tells each one's app key. They get no secret, which
-nobody would see: their developer makes one on the site when a server needs it. One whose id is
+nobody would see: their developer makes one on the site when a server needs it. `releases` names the repository whose latest release is the app's
+version for the PC ("Files for the PC"), also for an app of the same developer that is there already and never had one named. Else one whose id is
 taken is left as it is, and the log says `LOOK` if it is somebody else's or was never approved. A mistake in the file is logged and
 keeps nobody from playing; until it is mended only an operator makes an app (`503 APPS_NOT_READY`), so nobody else takes one of
 those ids. Once they are in they change on the site, and the setting goes: an app in test that is deleted there would come back.
@@ -419,6 +422,7 @@ owner = "Dev"                                  # their developer: a gamertag tie
 
 [[app]]
 id = "starblazer"
+# releases = { repo = "dev/starblazer", windows = "starblazer-*-windows.zip", linux = "starblazer-*-linux.zip" }
 # key = "app_starblazer_0123456789abcdef01234567"   # the app key that copies of it have already, from another network. Else it gets a new one
 name = "Star Blazer"
 description = "Races for up to eight players."
@@ -553,17 +557,25 @@ somebody is, not that what they make is safe.
 
 ## Files for the PC
 
-What an app has for the PC, such as a mod, takes the same way: its developer adds a version, an operator approves those very files, and
+What an app has for the PC, such as a mod, takes the same way: a version is added, an operator approves those very files, and
 the launcher takes no others. The states, the higher version each time, who may do what, and what players read of a withdrawal are
 those of a patch ("Crossplay with a console").
 
+**Its developer names a repository, once**: `POST site/apps/<id>/releases {"source": {"repo": "dev/starblazer", "number": 1234, "windows": "starblazer-*-windows.zip",
+"linux": "starblazer-*-linux.zip"}}`, with a Discord sign-in made at that moment. `*` stands for the version in a file's name, and a system without a file is empty. From then on the site looks for the
+repository's latest release (`GET site/releases` tells it which, and the `tag` of each app's newest version) and brings what it reads there, with nobody at a browser: `POST site/apps/<id>/releases/latest {"number", "patch"}`.
+That is a version like one its developer adds, by the same rules; the app's history has it as the network's doing. What GitHub calls the latest is no draft and no pre-release.
+`number` is the repository's own on GitHub, by which the site asks for it: it stays when the repository gets another name or owner, and whoever takes the old name afterwards has another number
+(`409 RELEASES_ELSEWHERE`). The same for a release of a repository that has another name now: its developer names it again, signed in, so the site's token alone points no app elsewhere. An empty `repo` ends it. The site doesn't look while the app is banned, or while its developer doesn't offer it.
+
 **A version** is a release on GitHub with a file for Windows, one for Linux, or both, and its `infinity.json`. The site reads there what GitHub tells of each
-file (its size and SHA-256) and downloads only the last one. The Identity Provider takes that word for it and checks the rest:
+file (its size and SHA-256) and downloads only the last one, from the release or else from the repository as it is at that tag. The Identity Provider takes that word for it and checks the rest:
 
 - The release's tag is the version, with or without a `v` before it: a semantic version without a `+`. It goes up each time.
 - A file is a `.zip`, `.7z` or `.rar` of at most 4 GB, which the launcher unpacks. A whole game for Linux can be an `.AppImage`. Its name has letters, digits, `.`, `-` and `_`.
   One file can be for both systems.
 - A file that players had once never comes again in a later version, so none is good and withdrawn at the same time.
+- Without approvals, a version that is out can get a file for a system that it had none for, from the same release. It stays that version.
 - **Two apps can have the same file**, such as a recomp that both name. So a `withdrawn` entry speaks for the players of its own `app`, by the hash: a developer can't take back what is
   somebody else's. When a moderator or an operator withdraws such a version, the app's history names the other apps that have the file, or name it as their recomp's: if the file was what was wrong, withdraw it there too.
   A mod that is withdrawn is withdrawn by its own files: its recomp's aren't in the entry.

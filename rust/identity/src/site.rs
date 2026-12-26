@@ -25,6 +25,9 @@
 //!   test-link, testers/end, act}`: a developer's apps.
 //! - `POST apps/<id>/{patches, patches/act, crossplay}`: its patches for a console and its files for the PC ([`crate::crossplay`]).
 //! - `GET|POST test/<code>`: a test link.
+//! - `POST apps/<id>/releases`: whose releases on GitHub those files are ([`crate::releases`]). `GET releases`: every app with one, for
+//!   the site to look for the latest, and `POST apps/<id>/releases/latest`: what it found. Nobody in particular does these two, so they
+//!   are without a `discordId`.
 //! - `GET builds`, `GET builds/<app>/<SHA-256>.json`: every app with an approved version for the PC, now or before, and its
 //!   `infinity.json`. About nobody, so without a `discordId`.
 //! - `POST appeals`, `POST appeals/<id>`, `GET review`, `POST developers`: appeals and moderation, and who is verified.
@@ -46,6 +49,7 @@ use crate::apps::{alike, tests_only, Act, Actor, App, Apps, Fields, Role, MAX_IM
 use crate::http::{client_ip, error, no_store, registry_error, too_many, Accounts};
 use crate::oauth::{make_gamertag, shown_code, suggest, Asking, DiscordUser, OAuth, Stage};
 use crate::registry::{clean_text, RegistryError};
+use crate::releases::Source;
 use crate::{crossplay, discord, limits};
 
 type Answer = Result<Response, Response>;
@@ -74,6 +78,8 @@ pub fn router(accounts: Accounts, prefix: &str) -> Router {
         .route(&s("apps/:id/act"), post(act))
         .route(&s("apps/:id/patches/act"), post(patch_act))
         .route(&s("apps/:id/crossplay"), post(crossplay_set))
+        .route(&s("apps/:id/releases"), post(releases_set))
+        .route(&s("releases"), get(releases_followed))
         .route(&s("builds"), get(builds))
         .route(&s("builds/:app/:file"), get(manifest))
         .route(&s("test/:code"), get(test_shown).post(test_join))
@@ -93,7 +99,12 @@ pub fn upload_router(accounts: Accounts, prefix: &str) -> Router {
     Router::new()
         .route(&format!("{prefix}/site/apps/:id/image"), put(image_set))
         .layer(DefaultBodyLimit::max(MAX_IMAGE + 1024))
-        .merge(Router::new().route(&format!("{prefix}/site/apps/:id/patches"), post(patch_add)).layer(DefaultBodyLimit::max(2 * crossplay::MAX_MANIFEST + 16 * 1024)))
+        .merge(
+            Router::new()
+                .route(&format!("{prefix}/site/apps/:id/patches"), post(patch_add))
+                .route(&format!("{prefix}/site/apps/:id/releases/latest"), post(release_add))
+                .layer(DefaultBodyLimit::max(2 * crossplay::MAX_MANIFEST + 16 * 1024)),
+        )
         .with_state(accounts)
 }
 
@@ -608,7 +619,7 @@ async fn make(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<MakeBody>) 
 }
 
 /// One app whole, for its developer, a moderator or an operator: `{"app", "mine", "keys": [{"key", "created"}], "serverKeys",
-/// "testers": [{"name", "added"}], "most", "testCode", "history", "appeals", "patches", "platformsOn", "signedElsewhere",
+/// "testers": [{"name", "added"}], "most", "testCode", "history", "appeals", "patches", "platformsOn", "releases", "signedElsewhere",
 /// "releasedElsewhere", "gameElsewhere"}`; keys and test link for its developer and operators alone, and `signedElsewhere`, the apps of others with a
 /// patch by the same signer, `releasedElsewhere`, with files of the same repository, and `gameElsewhere`, for the same game, for whoever looks after it.
 async fn whole(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Query(q): Query<WhoQuery>) -> Answer {
@@ -626,6 +637,7 @@ async fn whole(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, 
     let mut v = json!({
         "app": shown(&app), "mine": mine, "serverKeys": r.server_keys(&id)?, "testers": testers, "most": apps.testers,
         "history": r.app_history(&id, "")?, "appeals": appeals, "patches": r.patches(&id)?, "platformsOn": r.platforms_of(&id)?,
+        "releases": r.releases(&id)?.filter(|s| !s.repo.is_empty()),
     });
     if !mine || operator {
         v["signedElsewhere"] = json!(r.signed_elsewhere(&app)?);
@@ -837,6 +849,44 @@ async fn crossplay_set(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<S
     a.registry().set_crossplay(&id, &b.platform, b.on, &by, a.now() / 1000)?;
     apps_of(&a).changed();
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReleasesBody {
+    discord_id: String,
+    #[serde(default)]
+    access_token: Option<String>,
+    source: Source,
+}
+
+async fn releases_set(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<ReleasesBody>) -> Answer {
+    let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
+    a.registry().set_releases(&id, b.source, &by, a.now() / 1000)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `{"releases": [{"app", "repo", "number", "windows", "linux", "tag"}]}`.
+async fn releases_followed(State(a): State<Accounts>, h: HeaderMap) -> Answer {
+    the_site(&a, &h)?;
+    Ok(no_store(json!({"releases": a.registry().releases_followed()?})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LatestBody {
+    /// The repository's on GitHub, by which the site asked.
+    number: u64,
+    patch: crossplay::Build,
+}
+
+/// `201 {"patch"}`: as if its developer had added it.
+async fn release_add(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<LatestBody>) -> Answer {
+    the_site(&a, &h)?;
+    let patch = a.registry().add_latest(&id, b.number, b.patch, a.now() / 1000)?;
+    apps_of(&a).changed();
+    eprintln!("identity: app {id}: the latest release, version {}: {}", patch.facts.version(), patch.state);
+    Ok((StatusCode::CREATED, no_store(json!({"patch": patch}))).into_response())
 }
 
 /// `{"builds": [{"app", "repo", "files"}]}`, in the order of the launcher's list.

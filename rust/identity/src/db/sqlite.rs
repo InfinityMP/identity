@@ -252,6 +252,13 @@ pub(crate) const CROSSPLAY: &str = "
         approved INTEGER                          -- when it was, whatever happened to it since
     );
     CREATE INDEX IF NOT EXISTS app_patches_app ON app_patches(app);
+    CREATE TABLE IF NOT EXISTS app_releases (     -- whose latest release is the app's version for the PC
+        app     TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+        repo    TEXT NOT NULL,                    -- owner/name on GitHub; '': its developer took it out
+        number  INTEGER NOT NULL,                 -- that repository's there, whatever it is called later; 0: not known yet
+        windows TEXT NOT NULL,                    -- the name of the file for it, where * is the version; '': none
+        linux   TEXT NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS app_icons (        -- its picture as the console gets it
         app    TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
         source TEXT NOT NULL,                     -- the hash of the picture it was made of

@@ -195,6 +195,20 @@ pub struct FirstApp {
     pub approved: bool,
     #[serde(default)]
     pub server: Vec<FirstServer>,
+    /// `releases = { repo = "you/your-game", windows = "your-game-*.zip", linux = "" }`: whose latest release is its version for the PC.
+    #[serde(default)]
+    pub releases: Option<FirstReleases>,
+}
+
+/// The repository on GitHub, and the name of the file for each system, where `*` is the version.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirstReleases {
+    pub repo: String,
+    #[serde(default)]
+    pub windows: String,
+    #[serde(default)]
+    pub linux: String,
 }
 
 #[derive(Debug, Deserialize)]

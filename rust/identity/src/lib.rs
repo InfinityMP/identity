@@ -5,7 +5,7 @@
 //! (`registry`), the launcher's sign-ins (`presence`), the policy itself (`privacy`), what a name may be (`names`) and
 //! the rate limits that guard all of it (`limits`), the network's game servers' stats snapshots (`snapshots`), and the
 //! games registered with the network (`apps`), which its site shows and changes (`site`), with their patches for a console
-//! (`crossplay`) and the seal on what was approved (`seal`).
+//! (`crossplay`), where their releases are (`releases`) and the seal on what was approved (`seal`).
 //!
 //! A game server with its own accounts embeds this crate; an Identity Provider serves it to the game servers that
 //! trust it (docs/identity-provider.md).
@@ -28,6 +28,7 @@ pub mod privacy;
 pub mod program;
 pub mod provider;
 pub mod registry;
+pub mod releases;
 pub mod seal;
 pub mod serve;
 pub mod site;

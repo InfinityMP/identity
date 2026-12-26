@@ -997,6 +997,15 @@ fn whose(db: &Connection, id: &str, address: &str) -> Done<Option<App>> {
     Ok(db.query(&sql, [id, address], app_row)?.into_iter().find(|a| a.state() != "banned"))
 }
 
+/// Whether a pass for `address` would be good at the server of another public app than `id`. It counts where an operator entered that
+/// server, or where a developer we know keeps scores: what anybody else types keeps nobody from playing.
+fn another_s(db: &Connection, id: &str, address: &str) -> Done<bool> {
+    let theirs = |what: &str| db.query(&format!("{APP} WHERE a.id <> ?1 AND a.public IS NOT NULL AND {what}"), [id, address], app_row);
+    let known = theirs("EXISTS (SELECT 1 FROM app_servers s WHERE s.app = a.id AND s.ended IS NULL AND lower(s.address) = lower(?2))")?;
+    let records = theirs("lower(a.records) = lower(?2)")?;
+    Ok(known.iter().any(|a| a.state() != "banned") || records.iter().any(|a| a.state() != "banned" && a.verified()))
+}
+
 /// Nobody enters the address of another public app's server as that of their records: its players' passes would be good there. An
 /// operator may, who knows whose it is.
 fn address_free(tx: &Transaction, id: &str, address: &str, by: &Actor) -> Done<()> {
@@ -1316,6 +1325,9 @@ impl Registry {
                 .query_row("SELECT name, address FROM app_servers WHERE app = ?1 AND id = ?2 AND ended IS NULL", params![id, key], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
             let (name, address) = what.ok_or_else(|| no(404, "KEY_NOT_FOUND", "there is no such secret"))?;
+            if !address.is_empty() && by.role != Role::Operator {
+                return Err(no(403, "NOT_YOURS_TO_DO", "an operator entered this server, and only an operator can end it: nobody else could bring it back"));
+            }
             tx.execute("UPDATE app_servers SET ended = ?2 WHERE id = ?1", params![key, now as i64])?;
             if address.is_empty() { note(tx, &app, by, "secret ended", "", now) } else { note(tx, &app, by, "server ended", &format!("{name}, {address}"), now) }
         })
@@ -1794,7 +1806,11 @@ pub(crate) fn pass_gate(a: &Accounts, p: &Pass) -> Done<()> {
             // Where the servers with its secret are, nobody says here: the directory knows, and each looks at which game a pass is for.
             let anywhere = app.servers == "anyone" || (app.servers == "listed" && keys.iter().any(ServerKey::is_secret));
             // Never what is known to be another public app's: that one's server may not look at the game.
-            (own && app.public.is_some()) || ((own || anywhere) && whose(&r.db.lock().unwrap(), &app.id, p.aud)?.is_none())
+            let good = (own && app.public.is_some()) || ((own || anywhere) && !another_s(&r.db.lock().unwrap(), &app.id, p.aud)?);
+            if !good && app.servers == "listed" && keys.is_empty() {
+                return Err(no(403, "APP_HAS_NO_SECRET", format!("{} has no servers at the moment: its developer has to give them a new secret.", app.title())));
+            }
+            good
         }
     };
     if good { Ok(()) } else { Err(no(403, "SERVER_NOT_REGISTERED", format!("This server isn't one that {} plays on.", app.title()))) }
@@ -2101,6 +2117,11 @@ pub(crate) mod tests {
         for bad in ["play.example.net", "https://play.example.net/x", "https://x.room.infinity.invalid", ""] {
             assert_eq!(code(enter("starblazer", bad, &plain)), "SERVER_INVALID", "{bad}");
         }
+        // Whoever can't enter it can't end it either, by mistake: it wouldn't come back.
+        let end = |key: &ServerKey, by: &Actor| t.r.end_server_key("starblazer", key.id, by, 12);
+        assert_eq!(code(end(&keys[1], &t.dev)), "NOT_YOURS_TO_DO");
+        end(&keys[0], &t.dev).unwrap();
+        end(&keys[1], &t.boss).unwrap();
     }
 
     /// The address of a public app's server is nobody else's to enter, whether before it was public or after.

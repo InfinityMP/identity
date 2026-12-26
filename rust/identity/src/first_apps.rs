@@ -7,11 +7,12 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use config::{FirstApp, FirstApps};
+use config::{FirstApp, FirstApps, FirstReleases};
 
-use crate::apps::{is_app_key, no, Act, Actor, App, Apps, Author, Done, Fields, Refused, Role};
+use crate::apps::{find, is_app_key, no, Act, Actor, App, Apps, Author, Done, Fields, Refused, Role};
 use crate::db::Transaction;
 use crate::registry::Registry;
+use crate::releases::Source;
 
 /// Enters them as the Identity Provider starts. A mistake in the file keeps nobody from playing: it is logged, and until it is
 /// mended only an operator makes an app, so that nobody takes the id of a game that isn't in yet.
@@ -29,12 +30,19 @@ pub fn at_start(r: &Registry, apps: &Apps, file: &Path, now: u64) {
 }
 
 /// Enters those whose id isn't taken, all of them or none: a line about each, and about each taken one that isn't as the file
-/// has it.
+/// has it. One that is the owner's and never had its releases named gets those from the file.
 pub fn enter(r: &Registry, file: &FirstApps, now: u64) -> Result<Vec<String>, String> {
     let (mut lines, mut new) = (Vec::new(), Vec::new());
     for a in &file.app {
         match r.app(&a.id).map_err(|e| format!("{}: {}", a.id, e.message))? {
-            Some(there) => lines.extend(another(a, &there, &file.owner)),
+            Some(there) => match (another(a, &there, &file.owner), &a.releases) {
+                (Some(line), _) => lines.push(line),
+                (None, Some(at)) if r.releases(&a.id).map_err(|e| e.message)?.is_none() => {
+                    let named = r.apps_tx(|tx| Registry::set_releases_in(tx, &there, source(at), &Actor::itself(), now));
+                    lines.push(named.map_or_else(|e| format!("LOOK: {}: its releases: {}", a.id, e.message), |()| format!("{}: its releases are those of {}", a.id, at.repo)));
+                }
+                _ => {}
+            },
             None => {
                 let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: reading {}: {e}; none was entered", a.id, p.display()));
                 new.push((a, a.image.as_deref().map(read).transpose()?));
@@ -56,6 +64,10 @@ pub fn enter(r: &Registry, file: &FirstApps, now: u64) -> Result<Vec<String>, St
     });
     lines.extend(entered.map_err(|e| e.message)?);
     Ok(lines)
+}
+
+fn source(at: &FirstReleases) -> Source {
+    Source { repo: at.repo.clone(), number: 0, windows: at.windows.clone(), linux: at.linux.clone() }
 }
 
 /// What is wrong with the app that has this id, if it may not be the file's. What its developer changes on the site is theirs.
@@ -95,6 +107,9 @@ fn one(tx: &Transaction, a: &FirstApp, image: Option<&[u8]>, by: &Actor, now: u6
     }
     for s in &a.server {
         Registry::enter_server_in(tx, &a.id, &s.name, &s.address, &s.public_key, by, now)?;
+    }
+    if let Some(at) = &a.releases {
+        Registry::set_releases_in(tx, &find(tx, &a.id)?, source(at), by, now)?;
     }
     if a.approved {
         Registry::act_on_app_in(tx, &a.id, Act::Approve, "", by, None, now)?;
@@ -162,6 +177,14 @@ mod tests {
         assert!(lines[1].ends_with(had), "{lines:?}");
         assert_eq!((r.app_keys("roomy").unwrap(), r.app_of_key(had).unwrap().id.as_str()), (vec![(had.to_string(), 10)], "roomy"));
         assert_eq!((app.seen.form.as_str(), app.seen.steamgriddb, app.seen.authors[0].name.as_str()), ("recomp", 1234, "Ann"));
+
+        // The releases it has none of come from a later file, once: whoever takes them out on the site is done with them.
+        let later = Folder::new("later", &format!("owner = \"Dev\"\n{}", game("roomy", "Roomy", "rooms = true\nreleases = { repo = \"dev/roomy\", windows = \"roomy-*.zip\" }")));
+        assert_eq!(later.enter(&r, 15).unwrap(), ["roomy: its releases are those of dev/roomy"]);
+        let of = r.releases("roomy").unwrap().unwrap();
+        assert_eq!((of.repo.as_str(), of.number, of.windows.as_str(), of.linux.as_str()), ("dev/roomy", 0, "roomy-*.zip", ""));
+        r.set_releases("roomy", Source::default(), &Actor { uid: r.uid("Dev").unwrap(), discord: DEV.into(), role: Role::Developer }, 16).unwrap();
+        assert!(later.enter(&r, 17).unwrap().is_empty() && r.releases("roomy").unwrap().unwrap().repo.is_empty());
 
         // Again, after somebody changed one on the site: it stays as they left it.
         let dev = Actor { uid: r.uid("Dev").unwrap(), discord: DEV.into(), role: Role::Developer };

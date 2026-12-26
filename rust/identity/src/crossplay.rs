@@ -16,6 +16,7 @@
 //! What an app has for the PC, such as a mod, goes the same way: the files of one release on GitHub ([`Build`]), approved
 //! by their hashes and listed for the launcher (`GET /identity/v1/builds/pc`). One of them is its `infinity.json`, which tells the
 //! launcher what game it is for and how it is set up and started: it is approved and sealed like the rest, and kept here whole.
+//! Its developer names the repository once ([`crate::releases`]), and each new release there is a version by itself.
 //!
 //! On a network with a seal ([`crate::seal`]) what was approved waits for that too: an operator reads `GET /identity/v1/seals`
 //! with a program of their own and sends what it signed.
@@ -39,6 +40,7 @@ use crate::db::{self, params, Connection, OptionalExtension, Row, Transaction};
 use crate::http::{client_ip, error, too_many, Accounts};
 use crate::limits;
 use crate::registry::Registry;
+use crate::releases::{self, Source};
 use crate::seal;
 
 /// The one console there is an app for.
@@ -68,7 +70,7 @@ const SERVER: &str = "romfs/infinity/server.txt";
 /// The systems a file for the PC is for, as the launcher calls them. A Steam Deck is the second.
 const SYSTEMS: [&str; 2] = ["windows-x64", "linux-x64"];
 /// What the launcher unpacks. A whole program for Linux can be an AppImage too.
-const PACKED: [&str; 3] = [".zip", ".7z", ".rar"];
+pub(crate) const PACKED: [&str; 3] = [".zip", ".7z", ".rar"];
 /// What `infinity.json` is for, where a file has its system, and the most it can have: the longest there is has half of that.
 const MANIFEST: &str = "manifest";
 const MANIFEST_NAME: &str = "infinity.json";
@@ -209,6 +211,12 @@ impl Content {
             Content::Console(_) => None,
             Content::Pc(b) => b.files.iter().find(|f| f.system == MANIFEST),
         }
+    }
+
+    /// `next` is this very version, with a file for one more system.
+    fn grows_to(&self, next: &Content) -> bool {
+        let (Content::Pc(a), Content::Pc(b)) = (self, next) else { return false };
+        a.repo.eq_ignore_ascii_case(&b.repo) && a.tag == b.tag && a.files.len() < b.files.len() && a.files.iter().all(|f| b.files.contains(f))
     }
 
     /// The link that belongs to one version. A release has its tag, which says the version.
@@ -373,8 +381,13 @@ pub(crate) fn is_hash(text: &str) -> bool {
 }
 
 /// A name of GitHub's, which goes into an address as it is.
-fn github_name(text: &str, most: usize) -> bool {
+pub(crate) fn github_name(text: &str, most: usize) -> bool {
     (1..=most).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b)) && !text.bytes().all(|b| b == b'.')
+}
+
+/// `owner/name`.
+pub(crate) fn github_repo(text: &str) -> bool {
+    text.split_once('/').is_some_and(|(owner, name)| github_name(owner, 39) && github_name(name, 100))
 }
 
 /// The SHA-256 of each file that this `infinity.json` names in `packages`, by system: those of a recomp that somebody else
@@ -389,7 +402,7 @@ fn named(manifest: &str) -> Option<BTreeSet<String>> {
 impl Build {
     /// It as it is kept, if the launcher would take such files.
     fn checked(self) -> Done<Build> {
-        if !self.repo.split_once('/').is_some_and(|(owner, name)| github_name(owner, 39) && github_name(name, 100)) {
+        if !github_repo(&self.repo) {
             return invalid("the files are those of a release on GitHub");
         }
         if version_of(&self.version).is_none() || (self.tag != self.version && self.tag.strip_prefix('v') != Some(&self.version)) {
@@ -624,70 +637,102 @@ impl Registry {
     /// first one turns that platform on.
     pub fn add_patch(&self, id: &str, platform: &str, facts: impl Into<Content>, by: &Actor, now: u64) -> Done<Patch> {
         let facts = facts.into().checked(platform, by.role)?;
-        self.apps_tx(|tx| {
-            let app = owned(tx, id, by)?;
-
-            if matches!(&facts, Content::Console(f) if !f.servers.is_empty() && f.servers != id) {
-                return invalid(format!("servers in patch.json names whose servers it plays on: this app's, \"{id}\""));
-            }
-            let all: Vec<Patch> = patches_of(tx, id)?.into_iter().filter(|p| p.platform == platform).collect();
-            // Of what players had, no file comes again: the list could name one as good and as withdrawn. Somebody else's files
-            // can be named by several versions, as long as they weren't withdrawn.
-            let hashes = facts.hashes();
-            let good = good_hashes(&all);
-            let again = |p: &Patch| {
-                let has = p.facts.hashes();
-                let mut both = has.intersection(&hashes);
-                if p.facts.is_named() && facts.is_named() { p.is("withdrawn") && both.any(|h| !good.contains(h)) } else { both.next().is_some() }
-            };
-            let there = |p: &&Patch| if p.was_out() { again(p) } else { p.is("waiting") && p.facts.hashes() == hashes && p.facts.manifest() == facts.manifest() };
-            if let Some(p) = all.iter().find(there) {
-                if facts.is_named() && p.is("withdrawn") {
-                    return Err(no(409, "PATCH_THERE", format!("it names a file of version {}, which was withdrawn: name a newer one", p.facts.version())));
-                }
-                let state = match p.state.as_str() {
-                    "waiting" => "waits for us already",
-                    "unsealed" => "is approved already",
-                    "approved" => "is on the list already",
-                    _ => "was on the list before: make a new version",
-                };
-                return Err(no(409, "PATCH_THERE", format!("this very file {state}")));
-            }
-            if let Some(p) = all.iter().find(|p| p.was_out() && p.facts.link().is_some() && p.facts.link() == facts.link()) {
-                return Err(no(409, "PATCH_LINK_USED", format!("that is the link of version {}. Each version needs a link of its own, whose file never changes", p.facts.version())));
-            }
-            let (same, others): (Vec<&Patch>, Vec<&Patch>) = all.iter().partition(|p| p.facts.game() == facts.game());
-            let last = same.iter().filter(|p| p.was_out()).filter_map(|p| version_of(p.facts.version())).max();
-            if let Some(last) = last.filter(|last| version_of(facts.version()).is_none_or(|v| v <= *last)) {
-                let place = if platform == PC { "its release's tag" } else { "patch.json" };
-                return Err(no(409, "PATCH_VERSION", format!("players had version {last} already: the next one is higher, in {place} too")));
-            }
-            let games: BTreeSet<&str> = others.iter().filter(|p| !p.is("refused")).map(|p| p.facts.game()).collect();
-            if games.len() >= MAX_GAMES {
-                return Err(no(409, "TOO_MANY_PATCHES", format!("an app has patches for at most {MAX_GAMES} games")));
-            }
-            for old in same.iter().filter(|p| p.is("waiting") || p.is("refused")) {
-                tx.execute("DELETE FROM app_patches WHERE id = ?1", [old.id])?;
-            }
-            let made = tx.query_row(
-                "INSERT INTO app_patches (app, platform, facts, state, made) VALUES (?1, ?2, ?3, 'waiting', ?4) RETURNING id",
-                params![id, platform, json!(facts).to_string(), now as i64],
-                |r| r.get(0),
-            )?;
-            if all.is_empty() {
-                tx.execute("INSERT INTO app_crossplay (app, platform, since) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING", params![id, platform, now as i64])?;
-            }
-            note(tx, &app, by, "version added", &format!("{}, {}", facts.called(), facts.proof()), now)?;
-            let mut p = Patch { id: made, platform: platform.into(), facts, state: "waiting".into(), reason: String::new(), made: now, decided: None, seal: String::new(), approved: None };
-            if self.unasked() {
-                p.state = self.approve_version(tx, &app, &p, &all, now)?.into();
-                (p.decided, p.approved) = (Some(now), Some(now));
-                note(tx, &app, &Actor::itself(), UNASKED, &p.facts.called(), now)?;
-            }
-            Ok(p)
-        })
+        self.apps_tx(|tx| self.add_patch_in(tx, &owned(tx, id, by)?, platform, facts, by, now))
     }
 
+    /// `facts` that are checked. `by`: whose hand the app's history names.
+    fn add_patch_in(&self, tx: &Transaction, app: &App, platform: &str, facts: Content, by: &Actor, now: u64) -> Done<Patch> {
+        let id = app.id.as_str();
+        if matches!(&facts, Content::Console(f) if !f.servers.is_empty() && f.servers != id) {
+            return invalid(format!("servers in patch.json names whose servers it plays on: this app's, \"{id}\""));
+        }
+        let all: Vec<Patch> = patches_of(tx, id)?.into_iter().filter(|p| p.platform == platform).collect();
+        // Of what players had, no file comes again: the list could name one as good and as withdrawn. Somebody else's files
+        // can be named by several versions, as long as they weren't withdrawn.
+        let hashes = facts.hashes();
+        let good = good_hashes(&all);
+        let again = |p: &Patch| {
+            let has = p.facts.hashes();
+            let mut both = has.intersection(&hashes);
+            if p.facts.is_named() && facts.is_named() { p.is("withdrawn") && both.any(|h| !good.contains(h)) } else { both.next().is_some() }
+        };
+        // Where somebody looks at every file, one more is a version of its own.
+        let grown = all.iter().find(|p| self.unasked() && p.is("approved") && p.facts.grows_to(&facts));
+        if let Some(p) = grown.filter(|p| !all.iter().any(|o| o.id != p.id && o.was_out() && again(o))) {
+            tx.execute("UPDATE app_patches SET facts = ?2 WHERE id = ?1", params![p.id, json!(facts).to_string()])?;
+            note(tx, app, by, "file added to a version", &format!("{}, {}", facts.called(), facts.proof()), now)?;
+            return Ok(Patch { facts, ..p.clone() });
+        }
+        let there = |p: &&Patch| if p.was_out() { again(p) } else { p.is("waiting") && p.facts.hashes() == hashes && p.facts.manifest() == facts.manifest() };
+        if let Some(p) = all.iter().find(there) {
+            if facts.is_named() && p.is("withdrawn") {
+                return Err(no(409, "PATCH_THERE", format!("it names a file of version {}, which was withdrawn: name a newer one", p.facts.version())));
+            }
+            let state = match p.state.as_str() {
+                "waiting" => "waits for us already",
+                "unsealed" => "is approved already",
+                "approved" => "is on the list already",
+                _ => "was on the list before: make a new version",
+            };
+            return Err(no(409, "PATCH_THERE", format!("this very file {state}")));
+        }
+        if let Some(p) = all.iter().find(|p| p.was_out() && p.facts.link().is_some() && p.facts.link() == facts.link()) {
+            return Err(no(409, "PATCH_LINK_USED", format!("that is the link of version {}. Each version needs a link of its own, whose file never changes", p.facts.version())));
+        }
+        let (same, others): (Vec<&Patch>, Vec<&Patch>) = all.iter().partition(|p| p.facts.game() == facts.game());
+        let last = same.iter().filter(|p| p.was_out()).filter_map(|p| version_of(p.facts.version())).max();
+        if let Some(last) = last.filter(|last| version_of(facts.version()).is_none_or(|v| v <= *last)) {
+            let place = if platform == PC { "its release's tag" } else { "patch.json" };
+            return Err(no(409, "PATCH_VERSION", format!("players had version {last} already: the next one is higher, in {place} too")));
+        }
+        let games: BTreeSet<&str> = others.iter().filter(|p| !p.is("refused")).map(|p| p.facts.game()).collect();
+        if games.len() >= MAX_GAMES {
+            return Err(no(409, "TOO_MANY_PATCHES", format!("an app has patches for at most {MAX_GAMES} games")));
+        }
+        for old in same.iter().filter(|p| p.is("waiting") || p.is("refused")) {
+            tx.execute("DELETE FROM app_patches WHERE id = ?1", [old.id])?;
+        }
+        let made = tx.query_row(
+            "INSERT INTO app_patches (app, platform, facts, state, made) VALUES (?1, ?2, ?3, 'waiting', ?4) RETURNING id",
+            params![id, platform, json!(facts).to_string(), now as i64],
+            |r| r.get(0),
+        )?;
+        if all.is_empty() {
+            tx.execute("INSERT INTO app_crossplay (app, platform, since) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING", params![id, platform, now as i64])?;
+        }
+        note(tx, app, by, "version added", &format!("{}, {}", facts.called(), facts.proof()), now)?;
+        let mut p = Patch { id: made, platform: platform.into(), facts, state: "waiting".into(), reason: String::new(), made: now, decided: None, seal: String::new(), approved: None };
+        if self.unasked() {
+            p.state = self.approve_version(tx, app, &p, &all, now)?.into();
+            (p.decided, p.approved) = (Some(now), Some(now));
+            note(tx, app, &Actor::itself(), UNASKED, &p.facts.called(), now)?;
+        }
+        Ok(p)
+    }
+
+    /// The latest release of the repository that the app's developer named ([`Source`]), as the site read it there: a version like one
+    /// they add. `number`: that repository's on GitHub. Nobody is asked here, so it has to have the very name they gave: one that got
+    /// another name since, they name again.
+    pub fn add_latest(&self, id: &str, number: u64, build: Build, now: u64) -> Done<Patch> {
+        let facts = Content::Pc(build.checked()?);
+        let Content::Pc(Build { repo, .. }) = &facts else { return invalid("that isn't for the PC") };
+        let repo = repo.clone();
+        // Which repository it is stays known, whatever becomes of the release.
+        self.apps_tx(|tx| {
+            find(tx, id)?;
+            let of = releases::of(tx, id)?.filter(|s| !s.repo.is_empty() && number != 0 && (s.number == 0 || s.number == number));
+            let of = of.ok_or_else(|| no(409, "RELEASES_ELSEWHERE", "its developer names another repository by now"))?;
+            if !of.repo.eq_ignore_ascii_case(&repo) {
+                return Err(no(409, "RELEASES_ELSEWHERE", format!("GitHub calls the repository {repo} now, and not {}: save the new name on your app's page", of.repo)));
+            }
+            if of.number == 0 { releases::keep(tx, id, &Source { number, ..of }) } else { Ok(()) }
+        })?;
+        self.apps_tx(|tx| {
+            // By the rules for its developer, who said so once.
+            let by = Actor { discord: String::new(), uid: find(tx, id)?.owner, role: Role::Developer };
+            self.add_patch_in(tx, &owned(tx, id, &by)?, PC, facts, &Actor::itself(), now)
+        })
+    }
     /// `p` in the place of the one players had: its state now. `all`: the app's versions.
     fn approve_version(&self, tx: &Transaction, app: &App, p: &Patch, all: &[Patch], now: u64) -> Done<&'static str> {
         if app.state() == "banned" {
@@ -1501,6 +1546,92 @@ mod tests {
         t.r.add_patch("eves", PC, build("0.1.0"), &t.other, 20).unwrap();
         let eves = t.r.app("eves").unwrap().unwrap();
         assert_eq!((t.r.released_elsewhere(&eves).unwrap(), t.r.signed_elsewhere(&eves).unwrap()), (vec!["starblazer".to_string()], vec![]));
+    }
+
+    /// Its developer names a repository once. What the site finds there is a version by itself, by the same rules.
+    #[test]
+    fn the_latest_release_is_a_version_by_itself() {
+        let t = public();
+        t.r.unasked.store(true, std::sync::atomic::Ordering::Relaxed);
+        let named = |repo: &str| Source { repo: repo.into(), number: 77, windows: "starblazer-*-windows.zip".into(), linux: "starblazer-*-linux.7z".into() };
+        let set = |s: Source, by: &Actor| t.r.set_releases("starblazer", s, by, 20);
+        let latest = |number: u64, b: Build| t.r.add_latest("starblazer", number, b, 21);
+        let looked = || {
+            let v = t.r.releases_followed().unwrap();
+            v.iter().map(|s| format!("{} {} {}", s["app"].as_str().unwrap(), s["repo"].as_str().unwrap(), s["tag"].as_str().unwrap())).collect::<Vec<_>>()
+        };
+        assert_eq!(code(latest(77, build("0.3.0"))), "RELEASES_ELSEWHERE", "nobody named any");
+        assert_eq!(code(set(named("dev/starblazer"), &t.other)), "APP_NOT_FOUND");
+        for bad in ["starblazer", "dev/..", "dev/star/blazer", "https://github.com/dev/starblazer"] {
+            assert_eq!(code(set(named(bad), &t.dev)), "RELEASES_INVALID", "{bad}");
+        }
+        for bad in ["a-*-*.zip", "a b.zip", "blazer.exe", "blazer.AppImage", "../a.zip", "https://a.example/a.zip"] {
+            assert_eq!(code(set(Source { windows: bad.into(), ..named("dev/starblazer") }, &t.dev)), "RELEASES_INVALID", "{bad}");
+        }
+        set(Source { windows: String::new(), linux: "Star*.AppImage".into(), ..named("dev/starblazer") }, &t.dev).unwrap();
+        set(named("dev/starblazer"), &t.dev).unwrap();
+        set(named("dev/starblazer"), &t.dev).unwrap();
+        assert_eq!(looked(), ["starblazer dev/starblazer "]);
+        let history = || t.r.app_history("starblazer", "").unwrap().into_iter().map(|l| (l.role, l.what)).collect::<Vec<_>>();
+        assert_eq!(history().iter().filter(|(_, what)| what == "releases named").count(), 2, "saying the same again is nothing new");
+
+        let first = latest(77, build("0.3.0")).unwrap();
+        assert_eq!((first.state.as_str(), t.told_on(PC).0, looked()), ("approved", vec!["ok - 0.3.0".to_string()], vec!["starblazer dev/starblazer v0.3.0".to_string()]));
+        assert_eq!(history()[1], ("operator".to_string(), "version added".to_string()), "by nobody's hand");
+        // The same rules as for one that they add.
+        assert_eq!(code(latest(77, build("0.3.0"))), "PATCH_THERE");
+        assert_eq!(code(latest(77, build("0.2.0"))), "PATCH_VERSION");
+        assert_eq!(code(latest(77, Build { files: vec![], ..build("0.4.0") })), "PATCH_INVALID");
+        // The repository got another name: its developer says so. Whoever has the old name now has another number.
+        let moved = |v: &str| Build { repo: "dev/blazer".into(), ..build(v) };
+        assert_eq!(code(latest(78, build("0.4.0"))), "RELEASES_ELSEWHERE");
+        assert_eq!(code(latest(77, moved("0.4.0"))), "RELEASES_ELSEWHERE", "the site alone doesn't point an app elsewhere");
+        set(named("dev/blazer"), &t.dev).unwrap();
+        latest(77, moved("0.4.0")).unwrap();
+        assert_eq!((looked(), t.told_on(PC).0), (vec!["starblazer dev/blazer v0.4.0".to_string()], vec!["ok - 0.4.0".to_string()]));
+        // Not while it isn't offered, nor while it is banned.
+        t.r.set_crossplay("starblazer", PC, false, &t.dev, 31).unwrap();
+        assert!(looked().is_empty());
+        t.r.set_crossplay("starblazer", PC, true, &t.dev, 32).unwrap();
+        t.r.act_on_app("starblazer", AppAct::Ban, "It took money.", &t.boss, None, 33).unwrap();
+        assert!(looked().is_empty());
+        assert_eq!(code(latest(77, moved("0.5.0"))), "APP_BANNED");
+        t.r.act_on_app("starblazer", AppAct::Unban, "", &t.boss, None, 34).unwrap();
+        set(Source::default(), &t.dev).unwrap();
+        assert_eq!((looked().len(), t.r.releases("starblazer").unwrap()), (0, Some(Source::default())));
+        assert_eq!(code(latest(77, moved("0.5.0"))), "RELEASES_ELSEWHERE");
+        // From the file of first apps, nobody has looked yet which repository that is: the first one with that name.
+        set(Source { number: 0, ..named("dev/starblazer") }, &t.dev).unwrap();
+        assert_eq!(code(latest(5, moved("0.5.0"))), "RELEASES_ELSEWHERE");
+        assert_eq!(code(latest(5, build("0.2.0"))), "PATCH_VERSION");
+        assert_eq!(t.r.releases("starblazer").unwrap().unwrap().number, 5, "known from then on, also without a new version");
+        latest(5, build("0.5.0")).unwrap();
+    }
+
+    /// The name of the file for Linux came later than the version: that is no new one.
+    #[test]
+    fn a_version_can_get_a_file_for_another_system() {
+        let t = public();
+        let add = |b: Build| t.r.add_patch("starblazer", PC, b, &t.dev, 20);
+        let half = |v: &str| Build { files: [&build(v).files[..1], &build(v).files[2..]].concat(), ..build(v) };
+        let first = add(half("0.3.0")).unwrap();
+        // Where somebody looks at every file, one that waits is added again whole, and one that is out stays as it was looked at.
+        t.r.act_on_patch("starblazer", first.id, Act::Approve, "", false, &t.boss, 21).unwrap();
+        assert_eq!(code(add(build("0.3.0"))), "PATCH_THERE");
+        t.r.unasked.store(true, std::sync::atomic::Ordering::Relaxed);
+        let other = Build { files: vec![build("0.3.0").files[1].clone(), build("0.3.0").files[2].clone()], ..build("0.3.0") };
+        assert_eq!(code(add(other)), "PATCH_VERSION", "one file in the place of another");
+        assert_eq!(code(add(saying(build("0.3.0"), r#"{"game": "blazer2"}"#))), "PATCH_THERE", "nor another infinity.json");
+        let whole = add(build("0.3.0")).unwrap();
+        let (states, v) = t.told_on(PC);
+        assert_eq!((whole.id, states, v[0]["files"].as_array().unwrap().len()), (first.id, vec!["ok - 0.3.0".to_string()], 3));
+        assert_eq!(code(add(build("0.3.0"))), "PATCH_THERE");
+        assert_eq!(code(add(half("0.3.0"))), "PATCH_THERE", "nor does one go away");
+        // A file that players had to give up doesn't come back this way.
+        t.r.act_on_patch("starblazer", first.id, Act::Withdraw, "It crashes.", false, &t.dev, 22).unwrap();
+        add(half("0.4.0")).unwrap();
+        let old = Build { files: vec![half("0.4.0").files[0].clone(), build("0.3.0").files[1].clone(), build("0.4.0").files[2].clone()], ..build("0.4.0") };
+        assert_eq!(code(add(old)), "PATCH_THERE");
     }
 
     /// A whole game of somebody else's: the release has its `infinity.json` alone, which names those files.
