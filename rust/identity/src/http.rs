@@ -702,7 +702,7 @@ async fn delete_profile(
     Json(b): Json<PinBody>,
 ) -> Response {
     if let Err(r) = s.changes_gate() {
-        return r;
+        return not_here(r);
     }
     let now = s.now();
     let ip = client_ip(peer, &h);
@@ -722,8 +722,16 @@ async fn delete_profile(
             s.pin_failed(&ip, &name, now);
             registry_error(RegistryError::WrongPin)
         }
+        Err(e @ RegistryError::PlayKey) => not_here(registry_error(e)),
         Err(e) => registry_error(e),
     }
+}
+
+/// An account that can't be deleted from there: 409. Released games take every 401 and 403 of that call for a wrong PIN, and
+/// show the message of any other.
+fn not_here(mut r: Response) -> Response {
+    *r.status_mut() = StatusCode::CONFLICT;
+    r
 }
 
 /// Is a name registered? (Names are public; PINs never leave a register answer.)

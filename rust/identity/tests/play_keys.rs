@@ -207,7 +207,9 @@ async fn a_play_key_changes_nothing_of_the_account() {
     ]);
     for (method, path, bearer, body) in tries {
         let (st, r) = i.call(method, &path, &bearer, body).await;
-        assert_eq!((st, code(&r)), (StatusCode::FORBIDDEN, "KEY_LIMITED"), "{method} {path}: {r}");
+        // Released games would call a 403 of the first one a wrong PIN.
+        let refused = if path.starts_with("/profiles/") { StatusCode::CONFLICT } else { StatusCode::FORBIDDEN };
+        assert_eq!((st, code(&r)), (refused, "KEY_LIMITED"), "{method} {path}: {r}");
         assert!(r["error"]["message"].as_str().unwrap().len() < 200);
     }
     // Nor does it tie an untied gamertag to someone else's Discord account.
@@ -360,7 +362,8 @@ async fn an_account_changes_on_the_site_alone() {
         ("DELETE", format!("/devices/{}", id(&deck)), &launcher, Value::Null),
     ] {
         let (st, r) = i.call(method, &path, bearer, body).await;
-        assert_eq!((st, code(&r)), (StatusCode::FORBIDDEN, "SITE_ONLY"), "{method} {path}: {r}");
+        let refused = if path.starts_with("/profiles/") { StatusCode::CONFLICT } else { StatusCode::FORBIDDEN };
+        assert_eq!((st, code(&r)), (refused, "SITE_ONLY"), "{method} {path}: {r}");
         assert!(r["error"]["message"].as_str().unwrap().contains("website"));
     }
 

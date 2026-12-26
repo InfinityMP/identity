@@ -148,8 +148,8 @@ below), which is off until `oauth_client_id` is set.
   refused. The log names each deleted gamertag.
 - **An account changes on the network's site alone** (`changes_on_site_only`, off by default; needs `required`). Games
   and launchers hold what signs their player in, and the same key could delete the account, rename it or sign out its other
-  devices. With this on, all three are refused whoever asks (`403 SITE_ONLY`, before any PIN is looked at, with
-  `changes_message` or a built-in text), except a device signing itself out. They are done through the calls that the link
+  devices. With this on, all three are refused whoever asks (`403 SITE_ONLY`, for deleting `409`, before any PIN is looked at, with
+  `changes_message` or a built-in text; released games take every 401 and 403 of a delete for a wrong PIN), except a device signing itself out. They are done through the calls that the link
   token opens, which the site and the bot make for the Discord account the gamertag is tied to:
   - `POST /identity/v1/discord/rename {"discordId", "name", "newName"}` (`name`: the gamertag as it is, typed again): as
     `PUT /players/me/name`, with the same answer, rules and refusals ("Renaming and deleting accounts");
@@ -282,7 +282,7 @@ signed its player in asks for a **play key**, and hands the games that one:
   privacy policy (not with a key that the player gave an app on the site: there they accept it themselves).
 - **It ends no friendship.** It says no to a request and takes its own back, but `DELETE /identity/v1/friends/{name}` of a friend is
   `403 KEY_LIMITED`: nobody could give the player a list back that a mod emptied. The player does it on the site, or in a launcher.
-- **It does nothing to the account.** `403 KEY_LIMITED` for deleting or renaming it, who sees its friends, its devices, a
+- **It does nothing to the account.** `403 KEY_LIMITED` (for deleting `409`) for deleting or renaming it, who sees its friends, its devices, a
   play key of its own, or another game's tokens, invitations and activity. It ties no gamertag to a Discord account.
 - **The network's own launcher that its player signed in to on the site** ("Apps", "The network's own programs") has a play key itself, for
   every game, and never the player's own. That one removes friends too, as the launcher is where players see to them.

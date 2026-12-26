@@ -91,7 +91,7 @@ impl std::fmt::Display for RegistryError {
             RegistryError::Banned => f.write_str(&ban_message()),
             RegistryError::Friend(_, m) | RegistryError::Report(_, m) | RegistryError::Discord(_, m) => f.write_str(m),
             RegistryError::AccountDeleted => f.write_str("this account was deleted; sign in with Discord to bring it back"),
-            RegistryError::PlayKey => f.write_str("a game can't change your account: its key only plays"),
+            RegistryError::PlayKey => f.write_str("A game can't change your account: its key only plays. Do it on the network's website."),
             RegistryError::HasApps => f.write_str("this account has apps: delete it on the site, which says what becomes of them"),
             RegistryError::RenameTooSoon(_) => f.write_str("a gamertag can be renamed once every 60 days"),
             RegistryError::Io(m) => write!(f, "registry: {m}"),
