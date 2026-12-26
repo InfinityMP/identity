@@ -21,7 +21,7 @@
 //! - `GET|POST authorize`: an app's sign-in ([`crate::oauth`]) as its player reads it, and their answer.
 //! - `GET|POST gamertag`: a gamertag for a Discord account that has none, with no app about.
 //! - `GET connected`, `POST connected/end`: the apps a player signed in to, and those they test.
-//! - `GET|POST apps`, `GET|POST apps/<id>`, `PUT apps/<id>/image`, `POST apps/<id>/{keys, keys/end, servers, servers/end,
+//! - `GET|POST apps`, `GET|POST apps/<id>`, `PUT apps/<id>/image`, `POST apps/<id>/{keys, keys/end, secrets, secrets/end,
 //!   test-link, testers/end, act}`: a developer's apps.
 //! - `POST apps/<id>/{patches, patches/act, crossplay}`: its patches for a console and its files for the PC ([`crate::crossplay`]).
 //! - `GET|POST test/<code>`: a test link.
@@ -67,8 +67,8 @@ pub fn router(accounts: Accounts, prefix: &str) -> Router {
         .route(&s("apps/:id"), get(whole).post(change))
         .route(&s("apps/:id/keys"), post(key_make))
         .route(&s("apps/:id/keys/end"), post(key_end))
-        .route(&s("apps/:id/servers"), post(server_add))
-        .route(&s("apps/:id/servers/end"), post(server_end))
+        .route(&s("apps/:id/secrets"), post(secret_make))
+        .route(&s("apps/:id/secrets/end"), post(secret_end))
         .route(&s("apps/:id/test-link"), post(test_link))
         .route(&s("apps/:id/testers/end"), post(tester_end))
         .route(&s("apps/:id/act"), post(act))
@@ -168,7 +168,7 @@ async fn public_list(State(a): State<Accounts>, ConnectInfo(peer): ConnectInfo<s
         Some((_, text)) => text,
         None => {
             let r = a.registry();
-            let list = r.apps()?.iter().map(|app| Ok(app.told(&r.app_servers(&app.id)?))).collect::<Result<Vec<_>, crate::apps::Refused>>()?;
+            let list = r.apps()?.iter().map(|app| Ok(app.told(&r.server_keys(&app.id)?))).collect::<Result<Vec<_>, crate::apps::Refused>>()?;
             let text = Bytes::from(json!({"apps": list, "approval": !r.unasked()}).to_string());
             *apps_of(&a).list.lock().unwrap() = Some((now, text.clone()));
             text
@@ -596,18 +596,18 @@ fn ours(a: &Accounts, by: &Actor, id: &str, name: Option<&str>) -> Result<(), Re
     }
 }
 
-/// `201 {"app", "appKey"}`.
+/// `201 {"app", "appKey", "secretKey"}`: the secret is told here and never again.
 async fn make(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<MakeBody>) -> Answer {
     let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
     player(&a, &b.discord_id)?; // an operator has one too: an app is somebody's
     ours(&a, &by, &b.id, b.fields.name.as_deref())?;
-    let (app, key) = a.registry().make_app(&b.id, &b.fields, &by, apps_of(&a).per_developer, a.now() / 1000)?;
+    let (app, key, secret) = a.registry().make_app(&b.id, &b.fields, &by, apps_of(&a).per_developer, a.now() / 1000)?;
     apps_of(&a).changed();
     eprintln!("identity: app {} made by {}", app.id, app.developer.as_deref().unwrap_or("?"));
-    Ok((StatusCode::CREATED, no_store(json!({"app": shown(&app), "appKey": key}))).into_response())
+    Ok((StatusCode::CREATED, no_store(json!({"app": shown(&app), "appKey": key, "secretKey": secret}))).into_response())
 }
 
-/// One app whole, for its developer, a moderator or an operator: `{"app", "mine", "keys": [{"key", "created"}], "serverList",
+/// One app whole, for its developer, a moderator or an operator: `{"app", "mine", "keys": [{"key", "created"}], "serverKeys",
 /// "testers": [{"name", "added"}], "most", "testCode", "history", "appeals", "patches", "platformsOn", "signedElsewhere",
 /// "releasedElsewhere", "gameElsewhere"}`; keys and test link for its developer and operators alone, and `signedElsewhere`, the apps of others with a
 /// patch by the same signer, `releasedElsewhere`, with files of the same repository, and `gameElsewhere`, for the same game, for whoever looks after it.
@@ -624,7 +624,7 @@ async fn whole(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, 
     let testers: Vec<Value> = r.testers(&id)?.into_iter().map(|(name, added)| json!({"name": name, "added": added})).collect();
     let appeals: Vec<_> = r.appeals(Some(&app.owner))?.into_iter().filter(|x| x.app.as_deref() == Some(id.as_str())).collect();
     let mut v = json!({
-        "app": shown(&app), "mine": mine, "serverList": r.app_servers(&id)?, "testers": testers, "most": apps.testers,
+        "app": shown(&app), "mine": mine, "serverKeys": r.server_keys(&id)?, "testers": testers, "most": apps.testers,
         "history": r.app_history(&id, "")?, "appeals": appeals, "patches": r.patches(&id)?, "platformsOn": r.platforms_of(&id)?,
     });
     if !mine || operator {
@@ -692,43 +692,30 @@ async fn key_end(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ServerBody {
-    discord_id: String,
-    #[serde(default)]
-    access_token: Option<String>,
-    name: String,
-    address: String,
-    /// The public half of a key the server has already; without it a new secret key is made.
-    #[serde(default)]
-    public_key: Option<String>,
-}
-
-/// `201 {"server", "secretKey"}`: the secret key once, null for a server that brought its own.
-async fn server_add(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<ServerBody>) -> Answer {
+/// `201 {"secretKey"}`: this once.
+async fn secret_make(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<KeyBody>) -> Answer {
     let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
-    let (server, secret) = a.registry().add_app_server(&id, &b.name, &b.address, b.public_key.as_deref(), &by, a.now() / 1000)?;
+    let secret = a.registry().add_app_secret(&id, &by, a.now() / 1000)?;
     apps_of(&a).changed();
-    Ok((StatusCode::CREATED, no_store(json!({"server": server, "secretKey": secret}))).into_response())
+    Ok((StatusCode::CREATED, no_store(json!({"secretKey": secret}))).into_response())
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ServerEndBody {
+struct SecretEndBody {
     discord_id: String,
     #[serde(default)]
     access_token: Option<String>,
-    server: i64,
+    /// Its number in `serverKeys`.
+    id: i64,
 }
 
-async fn server_end(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<ServerEndBody>) -> Answer {
+async fn secret_end(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<SecretEndBody>) -> Answer {
     let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
-    a.registry().end_app_server(&id, b.server, &by, a.now() / 1000)?;
+    a.registry().end_server_key(&id, b.id, &by, a.now() / 1000)?;
     apps_of(&a).changed();
     Ok(StatusCode::NO_CONTENT.into_response())
 }
-
 async fn test_link(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<KeyBody>) -> Answer {
     let by = editor(&a, &h, &b.discord_id, b.access_token.as_deref()).await?;
     let code = a.registry().new_test_code(&id, &by, a.now() / 1000)?;

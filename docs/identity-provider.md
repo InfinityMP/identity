@@ -313,7 +313,7 @@ Optional, off by default: without it, any game may use the network's accounts. W
 first, as an **app**, on the network's own site. It needs sign-in with Discord, since an app belongs to a gamertag tied to one.
 
 **What an app is.** An id (3 to 24 of `a-z 0-9`, never changed, the `game` its passes name), a name, a description, a square
-picture, a contact, whether it has rooms and which servers it has (`none`, `listed`: those registered, `anyone`: whoever runs
+picture, a contact, whether it has rooms and which servers it has (`none`, `listed`: its developer's alone, `anyone`: whoever runs
 one), the links to its source code, and its developer. It also says what it is, `form`: a multiplayer `mod` for a game that is there
 without it, or a whole `recomp` that has multiplayer built in. It has the number of its game on SteamGridDB (`steamgriddb`), from which the
 site takes the game's cover, and up to 8 `authors`, each a name and a page if they have one: whoever made it, when that isn't the
@@ -343,7 +343,7 @@ the settings: the keys that players gave it play nothing from then on.
 | Key | Where | What it is |
 |---|---|---|
 | `app_<id>_<24 hex digits>` | in every copy of the game | Public. It says which app asks, for a sign-in and for each pass. A new one can be made and the old one ended, once players have updated: the versions that have it then play online no more, while whoever signed in with one stays signed in for the next. |
-| `secret_<id>_<43 characters>` | on one server | The seed (base64url) of the Ed25519 key that server signs with. Told once, when the server is registered. Only its public half is kept here, so nobody reads one out of the database. A server that has a key already registers its public half instead. A key belongs to one server of one app; another app that names the same public half gets nothing by it. |
+| `secret_<id>_<43 characters>` | on its developer's servers, all of them the same | The seed (base64url) of the Ed25519 key that they sign with. Whoever has it runs an official server of the app, wherever it is: nobody enters addresses. Made with the app and told once; only its public half is kept here, so nobody reads one out of the database. A new one can be made, and the old one ended once the servers have the next. |
 
 **Its states.** `test` at once: its developer plays it, and up to `testers` players who opened its test link. An operator
 approves it, once, and it is `public`. It can be `paused` by its developer, a moderator or an operator, and `banned` by an
@@ -369,14 +369,14 @@ APP_UNKNOWN`, `APP_KEY_ENDED`, `APP_PAUSED`, `APP_BANNED`; at the end, `failed` 
 device's own key as it always did, until `unnamed_sign_in = false` (`403 APP_REQUIRED`); `GET admin/usage` counts them under
 `withoutAppKey`.
 
-**Passes.** `POST tokens` signs one for a game when its app is open and the player may play it, for an address that is
-that app's: a registered server's, its records server's, a room's if it has rooms, and the player's own business with the
-Identity Provider (`https://me.infinity.invalid`). If `servers` is `anyone`, any other address too, except where another public
-app has its server or its records. Never the Identity Provider's own names or `site_url`. **A server still has to look at the
-`game` of a pass itself** (`Claims::for_game`): a community server is known to nobody here, and a server that answers to several
-addresses is registered by one. An address belongs to the first public app that enters it (`409 ADDRESS_TAKEN` for the next, also
-when an operator approves one); nobody proves that it is theirs, so an operator can enter it for its owner, and end the
-other's. A banned app holds none, and its ban ends (`409 ADDRESS_TAKEN` too) only when nobody else has what it had. This compares the
+**Passes.** `POST tokens` signs one for a game when its app is open and the player may play it, for a room's address if it has rooms,
+its records server's, the player's own business with the Identity Provider (`https://me.infinity.invalid`), and any server's address:
+where an app's servers are, the directory knows and nobody says here. Not where another public app is known to have its records or a server
+(one that was there before the apps, "The games a network has already"), nor for an app without servers (`none`, or `listed` with every
+secret ended), and never for the Identity Provider's own names or `site_url`. An app whose servers are all known ones, and that has no secret,
+gets passes for those alone. **So a server has to look at the `game` of a pass itself** (`Claims::for_game`): without that, another
+game's players walk in, and whoever made that game can send them. An address belongs to the first public app that enters it (`409
+ADDRESS_TAKEN` for the next, also when an operator approves one); nobody proves that it is theirs, so an operator can enter it for its owner. A banned app holds none, and its ban ends (`409 ADDRESS_TAKEN` too) only when nobody else has what it had. This compares the
 text, but for upper and lower case: the same server by another name, port or number is another address, whose passes are no
 good at a server that takes its own address alone. Else `403` with `APP_UNKNOWN`, `APP_PAUSED`, `APP_BANNED`,
 `APP_TEST_ONLY` or `SERVER_NOT_REGISTERED`, and a sentence the game can show. A pause puts nobody out of a match: passes run
@@ -391,8 +391,10 @@ soon as the released mods' servers are known. The network's own launcher needs n
 asks of the Identity Provider and of `site_url` itself is for no game, and always goes on. Launchers from before apps do, for
 every address they ask a token for.
 
-**What anybody may read.** `GET /identity/v1/apps` lists them: id, kind (`game`), state, rooms, servers and their public keys; for those
-approved also the name, description, picture, developer and whether they are verified, records server, source links, servers' addresses,
+**What anybody may read.** `GET /identity/v1/apps` lists them: id, kind (`game`), state, rooms, servers, and `serverKeys`, the public halves by which
+a directory knows its official servers: `{"publicKey", "shared": true}` for a secret, which any number of servers have, and
+`{"publicKey"}` for the key of one server that was there before the apps; for those
+approved also the name, description, picture, developer and whether they are verified, records server, source links, the names and addresses of such known servers,
 `authors` (`[{"name", "link"}]`, the developer if they named nobody), a game's `form` and `steamgriddb`,
 and `platforms`, where players can get something of it: `pc` ("Files for the PC") and `switch` ("Crossplay with a console").
 `GET /identity/v1/apps/<id>/image` is the picture.
@@ -406,7 +408,8 @@ among an app's testers, write an appeal, take back the question for an approval,
 nothing, make nothing public, change no app, get no key and play as nobody.
 
 **The games a network has already.** `first_apps` names a file of them, so that turning `[apps]` on doesn't start with a form for
-each. They are entered at start, as an operator would, all of them or none, and the log tells each one's app key. One whose id is
+each. They are entered at start, as an operator would, all of them or none, and the log tells each one's app key. They get no secret, which
+nobody would see: their developer makes one on the site when a server needs it. One whose id is
 taken is left as it is, and the log says `LOOK` if it is somebody else's or was never approved. A mistake in the file is logged and
 keeps nobody from playing; until it is mended only an operator makes an app (`503 APPS_NOT_READY`), so nobody else takes one of
 those ids. Once they are in they change on the site, and the setting goes: an app in test that is deleted there would come back.
@@ -431,7 +434,7 @@ authors = [{ name = "Dev", link = "https://dev.example" }]  # none: its develope
 image = "starblazer.png"                       # beside this file
 approved = true                                # false: in test
 
-[[app.server]]                                 # a server that has its key already: the public half
+[[app.server]]                                 # a server that has a key of its own already: the public half. No app but this one gets passes for its address
 name = "Europe"
 address = "https://eu.starblazer.example"
 public_key = "..."                             # as this server's log says it

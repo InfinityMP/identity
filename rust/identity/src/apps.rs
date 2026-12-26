@@ -10,9 +10,9 @@
 //!
 //! - an **app key**, `app_<id>_<24 hex digits>`, in every copy of the game. It is public. A sign-in begun with it shows the
 //!   player, on the network's site, whom they give what ([`crate::site`]).
-//! - a **secret key** for each of its servers, `secret_<id>_<43 characters>`: the seed of the Ed25519 key the server signs
-//!   with. It is shown once, and only its public half is kept, so nobody can read one out of the database. A server that
-//!   has a key of its own registers its public half instead.
+//! - a **secret**, `secret_<id>_<43 characters>`, on its developer's servers: the seed of the Ed25519 key they sign with. Whoever has it
+//!   runs an official server of the app, wherever that is. It is shown once, and only its public half is kept, so nobody can read one
+//!   out of the database.
 //!
 //! A new app is in `test`: its developer plays it, and those who opened its test link. An operator approves it once and it
 //! is `public`. It can be `paused` (by its developer, a moderator or an operator) and `banned` (by an operator, alone or
@@ -50,11 +50,12 @@ pub const FORMS: [&str; 2] = ["mod", "recomp"];
 pub const MAX_AUTHORS: usize = 8;
 /// More than any game's number on SteamGridDB.
 const MAX_ART: u64 = 1_000_000_000;
-/// Which servers an app's passes are good for: it has none, those with a registered key, or whoever runs one.
+/// Which servers an app has: none, its developer's alone, which have its secret, or whoever runs one.
 pub const SERVERS: [&str; 3] = ["none", "listed", "anyone"];
 /// App keys in use at once: one, and the next while players update.
 pub const MAX_KEYS: usize = 3;
-pub const MAX_SERVERS: usize = 64;
+/// Secrets in use at once: one, and the next while the servers change over.
+pub const MAX_SECRETS: usize = 3;
 pub const MAX_IMAGE: usize = 256 * 1024;
 const MAX_LINK: usize = 200;
 /// The sides of an app's image, in pixels: it is square.
@@ -385,12 +386,13 @@ pub(crate) fn public_key(sent: &str) -> Done<String> {
     good.then_some(plain).ok_or_else(|| no(400, "KEY_INVALID", "a server's public key is 43 characters: its log shows it when it starts"))
 }
 
-/// A new secret key for a server of `app`, and its public half.
-fn secret_key(app: &str) -> (String, String) {
+/// A new secret of `app`, of which only the public half is kept.
+fn new_secret(tx: &Transaction, app: &str, now: u64) -> Done<String> {
     let mut seed = [0u8; 32];
     rand::rngs::OsRng.fill(&mut seed);
-    let public = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
-    (format!("secret_{app}_{}", B64.encode(seed)), B64.encode(public.as_bytes()))
+    let public = B64.encode(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().as_bytes());
+    tx.execute("INSERT INTO app_servers (app, public_key, name, address, created) VALUES (?1, ?2, '', '', ?3)", params![app, public, now as i64])?;
+    Ok(format!("secret_{app}_{}", B64.encode(seed)))
 }
 
 /// Who made an app: a name, and a page of theirs if they want one.
@@ -630,14 +632,18 @@ impl App {
     }
 
     /// What everybody may read of it: Beholder, launchers, the site. Of one in test only what a directory needs.
-    pub fn told(&self, servers: &[Server]) -> Value {
+    pub fn told(&self, keys: &[ServerKey]) -> Value {
         let state = self.state();
         let mut v = json!({"id": self.id, "kind": self.kind, "state": state, "rooms": self.rooms, "servers": self.servers});
         let open = self.public.is_some();
-        v["serverKeys"] = servers
+        v["serverKeys"] = keys
             .iter()
-            .filter(|s| s.ended.is_none())
-            .map(|s| if open { json!({"publicKey": s.public_key, "name": s.name, "address": s.address}) } else { json!({"publicKey": s.public_key}) })
+            .filter(|k| k.ended.is_none())
+            .map(|k| match () {
+                _ if k.is_secret() => json!({"publicKey": k.public_key, "shared": true}),
+                _ if open => json!({"publicKey": k.public_key, "name": k.name, "address": k.address}),
+                _ => json!({"publicKey": k.public_key}),
+            })
             .collect();
         if open {
             let [name, description, image] = self.face();
@@ -658,15 +664,24 @@ impl App {
     }
 }
 
+/// What makes a server the app's own: the app's secret, which all its developer's servers have, or the key of one server that the
+/// network had before its apps, whose name and address an operator entered.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Server {
+pub struct ServerKey {
     pub id: i64,
     pub public_key: String,
     pub name: String,
     pub address: String,
     pub created: u64,
     pub ended: Option<u64>,
+}
+
+impl ServerKey {
+    /// It says of no server where it is.
+    fn is_secret(&self) -> bool {
+        self.address.is_empty()
+    }
 }
 
 /// What a developer writes about an app; what is left out stays as it is.
@@ -982,7 +997,7 @@ fn whose(db: &Connection, id: &str, address: &str) -> Done<Option<App>> {
     Ok(db.query(&sql, [id, address], app_row)?.into_iter().find(|a| a.state() != "banned"))
 }
 
-/// Nobody enters the address of another public app's server as their own: its players' passes would be good there. An
+/// Nobody enters the address of another public app's server as that of their records: its players' passes would be good there. An
 /// operator may, who knows whose it is.
 fn address_free(tx: &Transaction, id: &str, address: &str, by: &Actor) -> Done<()> {
     if by.role == Role::Operator || address.is_empty() { Ok(()) } else { nobodys(tx, id, address) }
@@ -1051,11 +1066,15 @@ impl Registry {
         self.apps_where("WHERE a.public IS NOT NULL", ()).unwrap_or_default().into_iter().map(|a| (a.title().to_string(), a.id)).map(|(name, id)| (id, name)).collect()
     }
 
-    /// A new app in test, and its first app key.
-    pub fn make_app(&self, id: &str, fields: &Fields, by: &Actor, most: usize, now: u64) -> Done<(App, String)> {
-        self.apps_tx(|tx| Self::make_app_in(tx, id, fields, by, most, now))
+    /// A new app in test, its first app key and its secret.
+    pub fn make_app(&self, id: &str, fields: &Fields, by: &Actor, most: usize, now: u64) -> Done<(App, String, String)> {
+        self.apps_tx(|tx| {
+            let (app, key) = Self::make_app_in(tx, id, fields, by, most, now)?;
+            Ok((app, key, new_secret(tx, id, now)?))
+        })
     }
 
+    /// The same without a secret: nobody would see it.
     pub(crate) fn make_app_in(tx: &Transaction, id: &str, fields: &Fields, by: &Actor, most: usize, now: u64) -> Done<(App, String)> {
         if !valid_id(id) {
             return Err(no(400, "APP_ID_INVALID", "an app's id has 3 to 24 small letters and digits"));
@@ -1207,7 +1226,7 @@ impl Registry {
             if n as usize >= MAX_KEYS {
                 return Err(no(409, "TOO_MANY_KEYS", format!("an app has at most {MAX_KEYS} keys: end one first")));
             }
-            note(tx, &app, by, "app key made", "", now)?;
+            note(tx, &app, by, "App ID made", "", now)?;
             new_app_key(tx, &app, now)
         })
     }
@@ -1219,7 +1238,7 @@ impl Registry {
             let app = owned(tx, id, by)?;
             match tx.execute("UPDATE app_keys SET ended = ?3 WHERE app = ?1 AND key = ?2 AND ended IS NULL", params![id, key, now as i64])? {
                 0 => Err(no(404, "KEY_NOT_FOUND", "there is no such key")),
-                _ => note(tx, &app, by, "app key ended", key.get(..key.len().min(16)).unwrap_or_default(), now),
+                _ => note(tx, &app, by, "App ID ended", key.get(..key.len().min(16)).unwrap_or_default(), now),
             }
         })
     }
@@ -1245,21 +1264,31 @@ impl Registry {
         Ok(app)
     }
 
-    pub fn app_servers(&self, id: &str) -> Done<Vec<Server>> {
+    /// Its secrets and its known servers, those that ended too.
+    pub fn server_keys(&self, id: &str) -> Done<Vec<ServerKey>> {
         let db = self.db.lock().unwrap();
         let row = |r: &Row| {
             let at = |v: i64| v as u64;
-            Ok(Server { id: r.get(0)?, public_key: r.get(1)?, name: r.get(2)?, address: r.get(3)?, created: at(r.get(4)?), ended: r.get::<Option<i64>>(5)?.map(at) })
+            Ok(ServerKey { id: r.get(0)?, public_key: r.get(1)?, name: r.get(2)?, address: r.get(3)?, created: at(r.get(4)?), ended: r.get::<Option<i64>>(5)?.map(at) })
         };
         Ok(db.query("SELECT id, public_key, name, address, created, ended FROM app_servers WHERE app = ?1 ORDER BY id", [id], row)?)
     }
 
-    /// A server of this app: with a public key it has, or with a new secret key, which is told once.
-    pub fn add_app_server(&self, id: &str, name: &str, address: &str, key: Option<&str>, by: &Actor, now: u64) -> Done<(Server, Option<String>)> {
-        self.apps_tx(|tx| Self::add_app_server_in(tx, id, name, address, key, by, now))
+    /// One more secret, told once; the others go on until they are ended.
+    pub fn add_app_secret(&self, id: &str, by: &Actor, now: u64) -> Done<String> {
+        self.apps_tx(|tx| {
+            let app = owned(tx, id, by)?;
+            let n: i64 = tx.query_row("SELECT COUNT(*) FROM app_servers WHERE app = ?1 AND address = '' AND ended IS NULL", [id], |r| r.get(0))?;
+            if n as usize >= MAX_SECRETS {
+                return Err(no(409, "TOO_MANY_KEYS", format!("an app has at most {MAX_SECRETS} secrets: end one first")));
+            }
+            note(tx, &app, by, "secret made", "", now)?;
+            new_secret(tx, id, now)
+        })
     }
 
-    pub(crate) fn add_app_server_in(tx: &Transaction, id: &str, name: &str, address: &str, key: Option<&str>, by: &Actor, now: u64) -> Done<(Server, Option<String>)> {
+    /// A server that the network had before its apps, with the key it signs with: by an operator's hand.
+    pub(crate) fn enter_server_in(tx: &Transaction, id: &str, name: &str, address: &str, key: &str, by: &Actor, now: u64) -> Done<()> {
         let name = clean_text(name, 100).replace('\n', " ");
         let address = address.trim().trim_end_matches('/').to_ascii_lowercase();
         if !(1..=40).contains(&name.chars().count()) {
@@ -1268,46 +1297,29 @@ impl Registry {
         if !valid_audience(&address) || address.ends_with(".infinity.invalid") {
             return Err(no(400, "SERVER_INVALID", "a server's address is what players connect to, like https://play.example.net:8000, with nothing after it"));
         }
-        let (secret, public) = match key.map(str::trim).filter(|k| !k.is_empty()) {
-            Some(k) => (None, public_key(k)?),
-            None => {
-                let (secret, public) = secret_key(id);
-                (Some(secret), public)
-            }
-        };
-        let app = owned(tx, id, by)?;
+        let (key, app) = (public_key(key)?, find(tx, id)?);
         if app.servers == "none" && app.records.is_empty() {
             return Err(no(409, "APP_HAS_NO_SERVERS", "say first that this app has servers"));
         }
-        let n: i64 = tx.query_row("SELECT COUNT(*) FROM app_servers WHERE app = ?1 AND ended IS NULL", [id], |r| r.get(0))?;
-        if n as usize >= MAX_SERVERS {
-            return Err(no(409, "TOO_MANY_SERVERS", format!("an app has at most {MAX_SERVERS} servers: end one first")));
+        let sql = "INSERT INTO app_servers (app, public_key, name, address, created) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING";
+        if tx.execute(sql, params![id, key, name, address, now as i64])? == 0 {
+            return Err(no(409, "KEY_TAKEN", "this app has a server with that key already"));
         }
-        address_free(tx, id, &address, by)?;
-        let made = tx.query_row(
-            "INSERT INTO app_servers (app, public_key, name, address, created) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING RETURNING id",
-            params![id, public, name, address, now as i64],
-            |r| r.get(0),
-        );
-        let made = made.optional()?.ok_or_else(|| no(409, "KEY_TAKEN", "this app has a server with that key already, or once had"))?;
-        let server = Server { id: made, public_key: public.clone(), name: name.clone(), address: address.clone(), created: now, ended: None };
-        note(tx, &app, by, "server added", &format!("{name}, {address}"), now)?;
-        Ok((server, secret))
+        note(tx, &app, by, "server added", &format!("{name}, {address}"), now)
     }
 
-    /// A server is this app's no longer, and its key never again: for a replaced one, or one that leaked.
-    pub fn end_app_server(&self, id: &str, server: i64, by: &Actor, now: u64) -> Done<()> {
+    /// Nothing signed with it is the app's any more: for one that was replaced, or leaked.
+    pub fn end_server_key(&self, id: &str, key: i64, by: &Actor, now: u64) -> Done<()> {
         self.apps_tx(|tx| {
             let app = owned(tx, id, by)?;
-            let what: Option<String> = tx
-                .query_row("SELECT name || ', ' || address FROM app_servers WHERE app = ?1 AND id = ?2 AND ended IS NULL", params![id, server], |r| r.get(0))
+            let what: Option<(String, String)> = tx
+                .query_row("SELECT name, address FROM app_servers WHERE app = ?1 AND id = ?2 AND ended IS NULL", params![id, key], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
-            let what = what.ok_or_else(|| no(404, "SERVER_NOT_FOUND", "there is no such server"))?;
-            tx.execute("UPDATE app_servers SET ended = ?2 WHERE id = ?1", params![server, now as i64])?;
-            note(tx, &app, by, "server ended", &what, now)
+            let (name, address) = what.ok_or_else(|| no(404, "KEY_NOT_FOUND", "there is no such secret"))?;
+            tx.execute("UPDATE app_servers SET ended = ?2 WHERE id = ?1", params![key, now as i64])?;
+            if address.is_empty() { note(tx, &app, by, "secret ended", "", now) } else { note(tx, &app, by, "server ended", &format!("{name}, {address}"), now) }
         })
     }
-
     // ---- its testers
 
     /// A new test link's code; the one before it opens nothing any more. Who came by it stays.
@@ -1777,10 +1789,12 @@ pub(crate) fn pass_gate(a: &Accounts, p: &Pass) -> Done<()> {
         _ if p.aud == SELF => true,
         _ if network => false,
         _ => {
-            let own = app.records.eq_ignore_ascii_case(p.aud) || r.app_servers(&app.id)?.iter().any(|s| s.ended.is_none() && s.address.eq_ignore_ascii_case(p.aud));
-            // Its own once an operator approved it, or whoever's, but never what is another public app's: that one's server may
-            // not look at which game a pass is for.
-            (own && app.public.is_some()) || ((own || app.servers == "anyone") && whose(&r.db.lock().unwrap(), &app.id, p.aud)?.is_none())
+            let keys: Vec<_> = r.server_keys(&app.id)?.into_iter().filter(|k| k.ended.is_none()).collect();
+            let own = app.records.eq_ignore_ascii_case(p.aud) || keys.iter().any(|k| k.address.eq_ignore_ascii_case(p.aud));
+            // Where the servers with its secret are, nobody says here: the directory knows, and each looks at which game a pass is for.
+            let anywhere = app.servers == "anyone" || (app.servers == "listed" && keys.iter().any(ServerKey::is_secret));
+            // Never what is known to be another public app's: that one's server may not look at the game.
+            (own && app.public.is_some()) || ((own || anywhere) && whose(&r.db.lock().unwrap(), &app.id, p.aud)?.is_none())
         }
     };
     if good { Ok(()) } else { Err(no(403, "SERVER_NOT_REGISTERED", format!("This server isn't one that {} plays on.", app.title()))) }
@@ -1909,7 +1923,7 @@ pub(crate) mod tests {
     fn an_app_is_made_with_an_id_that_stays() {
         let t = start();
         let make = |id: &str, by: &Actor| t.r.make_app(id, &fields("Star Blazer"), by, 2, 10);
-        let (app, key) = make("starblazer", &t.dev).unwrap();
+        let (app, key, _) = make("starblazer", &t.dev).unwrap();
         assert_eq!((app.state(), app.developer.as_deref()), ("test", Some("Dev")));
         assert!(key.starts_with("app_starblazer_") && key.len() == 15 + 24, "{key}");
         assert_eq!(t.r.app_of_key(&key).unwrap().id, "starblazer");
@@ -2040,36 +2054,53 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_secret_key_is_shown_once_and_never_kept() {
+    fn a_secret_is_shown_once_and_never_kept() {
         let t = start();
-        t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
-        let add = |name: &str, at: &str, key: Option<&str>| t.r.add_app_server("starblazer", name, at, key, &t.dev, 11);
-        let (server, secret) = add("Frankfurt", "https://Play.example.net:8000/", None).unwrap();
-        let secret = secret.unwrap();
-        let seed = secret.strip_prefix("secret_starblazer_").unwrap();
-        let seed: [u8; 32] = B64.decode(seed).unwrap().try_into().unwrap();
-        let public = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
-        assert_eq!(server.public_key, B64.encode(public.as_bytes()));
-        assert_eq!(server.address, "https://play.example.net:8000");
+        let (_, _, secret) = t.r.make_app("starblazer", &fields("Star Blazer"), &t.dev, 5, 10).unwrap();
+        let seed: [u8; 32] = B64.decode(secret.strip_prefix("secret_starblazer_").unwrap()).unwrap().try_into().unwrap();
+        let public = B64.encode(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().as_bytes());
+        let next = t.r.add_app_secret("starblazer", &t.dev, 11).unwrap();
         let all: Vec<String> = {
             let db = t.r.db.lock().unwrap();
             db.query("SELECT public_key || name || address FROM app_servers UNION ALL SELECT what || detail FROM app_history", (), |r| r.get(0)).unwrap()
         };
-        assert!(!all.iter().any(|x| x.contains(&secret[18..])), "{all:?}");
-        // One that has a key already gives its public half, in either way of writing it; a key is one server's, for good.
-        let plain = base64::engine::general_purpose::STANDARD.encode(ed25519_dalek::SigningKey::from_bytes(&[9; 32]).verifying_key().as_bytes());
-        let (own, none) = add("Oslo", "https://oslo.example.net", Some(&plain)).unwrap();
-        assert!(none.is_none());
-        t.r.end_app_server("starblazer", own.id, &t.dev, 12).unwrap();
-        assert_eq!(code(add("Oslo", "https://oslo.example.net", Some(&plain))), "KEY_TAKEN");
-        assert_eq!(code(add("Oslo", "https://oslo.example.net", Some("not a key"))), "KEY_INVALID");
-        for bad in ["play.example.net", "https://play.example.net/x", "https://x.room.infinity.invalid"] {
-            assert_eq!(code(add("Oslo", bad, None)), "SERVER_INVALID", "{bad}");
+        assert!(secret != next && !all.iter().any(|x| x.contains(&secret[18..]) || x.contains(&next[18..])), "{all:?}");
+        // A directory reads the public halves, also while it is in test, until they are ended.
+        let told = || {
+            let told = t.r.app("starblazer").unwrap().unwrap().told(&t.r.server_keys("starblazer").unwrap());
+            told["serverKeys"].as_array().unwrap().iter().map(|k| (k["publicKey"].as_str().unwrap().to_string(), k["shared"] == true, k.get("address").is_none())).collect::<Vec<_>>()
+        };
+        assert!(told().len() == 2 && told()[0] == (public.clone(), true, true), "{:?}", told());
+        let first = t.r.server_keys("starblazer").unwrap()[0].id;
+        assert_eq!(code(t.r.end_server_key("starblazer", first, &t.other, 12)), "APP_NOT_FOUND");
+        t.r.end_server_key("starblazer", first, &t.dev, 12).unwrap();
+        assert_eq!(code(t.r.end_server_key("starblazer", first, &t.dev, 13)), "KEY_NOT_FOUND");
+        assert!(told().len() == 1 && told()[0].0 != public, "{:?}", told());
+        // There is room for one more while the servers change over, and no more than that.
+        for _ in 1..MAX_SECRETS {
+            t.r.add_app_secret("starblazer", &t.dev, 14).unwrap();
         }
-        assert_eq!(code(t.r.add_app_server("starblazer", "x", "https://a.example", None, &t.other, 12)), "APP_NOT_FOUND");
-        // Somebody else who names that key in an app of theirs, before or after, is in nobody's way.
-        t.r.make_app("eves", &fields("Eve's"), &t.other, 5, 12).unwrap();
-        t.r.add_app_server("eves", "Mine", "https://oslo.example.net", Some(&plain), &t.other, 12).unwrap();
+        assert_eq!(code(t.r.add_app_secret("starblazer", &t.dev, 15)), "TOO_MANY_KEYS");
+        assert_eq!(code(t.r.add_app_secret("starblazer", &t.other, 15)), "APP_NOT_FOUND");
+    }
+
+    /// What an operator writes in the file of first apps.
+    #[test]
+    fn a_server_from_before_the_apps_keeps_its_key() {
+        let t = start();
+        t.r.make_app("starblazer", &Fields { servers: None, ..fields("Star Blazer") }, &t.dev, 5, 10).unwrap();
+        let enter = |id: &str, at: &str, key: &str| t.r.apps_tx(|tx| Registry::enter_server_in(tx, id, "Oslo", at, key, &t.boss, 11));
+        let plain = base64::engine::general_purpose::STANDARD.encode(ed25519_dalek::SigningKey::from_bytes(&[9; 32]).verifying_key().as_bytes());
+        assert_eq!(code(enter("starblazer", "https://oslo.example.net", &plain)), "APP_HAS_NO_SERVERS");
+        t.r.change_app("starblazer", &Fields { servers: Some("anyone".into()), ..Fields::default() }, &t.dev, 11).unwrap();
+        enter("starblazer", "https://Oslo.example.net:8000/", &plain).unwrap();
+        let keys = t.r.server_keys("starblazer").unwrap();
+        assert_eq!((keys[1].address.as_str(), keys[1].public_key.len(), keys[1].is_secret(), keys[0].is_secret()), ("https://oslo.example.net:8000", 43, false, true));
+        assert_eq!(code(enter("starblazer", "https://two.example.net", &plain)), "KEY_TAKEN");
+        assert_eq!(code(enter("starblazer", "https://two.example.net", "not a key")), "KEY_INVALID");
+        for bad in ["play.example.net", "https://play.example.net/x", "https://x.room.infinity.invalid", ""] {
+            assert_eq!(code(enter("starblazer", bad, &plain)), "SERVER_INVALID", "{bad}");
+        }
     }
 
     /// The address of a public app's server is nobody else's to enter, whether before it was public or after.
@@ -2077,33 +2108,32 @@ pub(crate) mod tests {
     fn a_public_app_s_addresses_are_its_own() {
         let t = start();
         let at = |s: &str| format!("https://{s}.example.net");
-        let records = |s: &str| Fields { records: Some(at(s)), ..Fields::default() };
+        let records = |s: &str| Fields { records: Some(if s.is_empty() { String::new() } else { at(s) }), ..Fields::default() };
         for (id, name, by) in [("starblazer", "Star Blazer", &t.dev), ("eves", "Eve's", &t.other)] {
             t.r.make_app(id, &fields(name), by, 5, 10).unwrap();
             t.r.change_app(id, &sources(), by, 10).unwrap();
             t.r.set_app_image(id, &png(256), by, 10).unwrap();
         }
         t.r.change_app("starblazer", &records("Records"), &t.dev, 10).unwrap();
-        t.r.add_app_server("starblazer", "One", &at("one"), None, &t.dev, 10).unwrap();
+        let key = B64.encode(ed25519_dalek::SigningKey::from_bytes(&[9; 32]).verifying_key().as_bytes());
+        t.r.apps_tx(|tx| Registry::enter_server_in(tx, "starblazer", "One", &at("one"), &key, &t.boss, 10)).unwrap();
         // Neither is public: nobody can say yet whose it is.
-        let (early, _) = t.r.add_app_server("eves", "Early", &at("ONE"), None, &t.other, 11).unwrap();
+        t.r.change_app("eves", &records("ONE"), &t.other, 11).unwrap();
         let approve = |id: &str, now: u64| t.r.act_on_app(id, Act::Approve, "", &t.boss, None, now);
         approve("starblazer", 12).unwrap();
         assert_eq!(code(approve("eves", 13)), "ADDRESS_TAKEN");
-        t.r.end_app_server("eves", early.id, &t.other, 14).unwrap();
+        t.r.change_app("eves", &records(""), &t.other, 14).unwrap();
         for s in ["one", "records"] {
-            assert_eq!(code(t.r.add_app_server("eves", "Late", &at(s), None, &t.other, 15)), "ADDRESS_TAKEN", "{s}");
             assert_eq!(code(t.r.change_app("eves", &records(s), &t.other, 15)), "ADDRESS_TAKEN", "{s}");
             let new = Fields { name: Some(format!("Third {s}")), ..records(s) };
             assert_eq!(code(t.r.make_app("third", &Fields { contact: Some("eve@example.net".into()), ..new }, &t.other, 5, 15)), "ADDRESS_TAKEN", "{s}");
         }
         approve("eves", 16).unwrap();
-        // One that is banned holds nothing, and an operator can enter what they like.
-        t.r.add_app_server("eves", "Theirs", &at("one"), None, &t.boss, 17).unwrap();
+        // An operator can enter what they like, and one that is banned holds nothing.
+        t.r.change_app("eves", &records("one"), &t.boss, 17).unwrap();
         t.r.act_on_app("starblazer", Act::Ban, "It took money.", &t.boss, None, 18).unwrap();
-        t.r.add_app_server("eves", "Now free", &at("records"), None, &t.other, 19).unwrap();
+        t.r.change_app("eves", &records("records"), &t.other, 19).unwrap();
     }
-
     /// What players see of a public app is what an operator last looked at.
     #[test]
     fn an_approved_app_can_t_become_another_unseen() {

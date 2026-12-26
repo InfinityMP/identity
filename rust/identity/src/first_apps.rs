@@ -94,9 +94,7 @@ fn one(tx: &Transaction, a: &FirstApp, image: Option<&[u8]>, by: &Actor, now: u6
         Registry::set_app_image_in(tx, &a.id, bytes, by, now)?;
     }
     for s in &a.server {
-        // Without a key a new secret one would be made, and nobody would see it.
-        let key = Some(s.public_key.trim()).filter(|k| !k.is_empty()).unwrap_or("none");
-        Registry::add_app_server_in(tx, &a.id, &s.name, &s.address, Some(key), by, now)?;
+        Registry::enter_server_in(tx, &a.id, &s.name, &s.address, &s.public_key, by, now)?;
     }
     if a.approved {
         Registry::act_on_app_in(tx, &a.id, Act::Approve, "", by, None, now)?;
@@ -157,7 +155,8 @@ mod tests {
         assert!(lines.len() == 2 && lines[0].starts_with("starblazer (Star Blazer) entered for Dev, public: app_starblazer_"), "{lines:?}");
         let app = r.app("starblazer").unwrap().unwrap();
         assert_eq!((app.state(), app.developer.as_deref(), app.seen_image == app.image, app.changed <= app.looked), ("public", Some("Dev"), true, true));
-        assert_eq!(r.app_servers("starblazer").unwrap()[0].public_key, KEY);
+        let keys = r.server_keys("starblazer").unwrap();
+        assert!(keys.len() == 1 && keys[0].public_key == KEY, "and no secret, which nobody would see: {keys:?}");
         assert!(r.app("roomy").unwrap().unwrap().rooms);
         // The key that copies of the game have already is its only one.
         assert!(lines[1].ends_with(had), "{lines:?}");

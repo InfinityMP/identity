@@ -183,8 +183,7 @@ impl Idp {
             "gameSource": "https://git.example.net/game", "serverSource": "https://git.example.net/server", "steamgriddb": 1234});
         let made = self.site(DEV, "apps", json!({"id": "starblazer", "fields": fields})).await.ok();
         assert_eq!((made["app"]["state"].as_str(), made["app"]["developer"].as_str()), (Some("test"), Some("Dev")));
-        let server = self.site(DEV, "apps/starblazer/servers", json!({"name": "Europe", "address": OURS})).await.ok();
-        assert!(server["secretKey"].as_str().unwrap().starts_with("secret_starblazer_"));
+        assert!(made["secretKey"].as_str().unwrap().starts_with("secret_starblazer_"));
         made["appKey"].as_str().unwrap().to_string()
     }
 
@@ -285,7 +284,7 @@ async fn a_player_says_yes_to_an_app_on_the_site() {
         assert_eq!(t.pass(&here, good, Some("starblazer")).await, "ok", "{good}");
     }
     assert_eq!(t.pass(&here, OURS, None).await, "ok", "the key says the game");
-    assert_eq!(t.pass(&here, "https://other.example:8000", Some("starblazer")).await, "SERVER_NOT_REGISTERED");
+    assert_eq!(t.pass(&here, ISS, Some("starblazer")).await, "SERVER_NOT_REGISTERED");
     assert_eq!(t.pass(&here, OURS, Some("othergame")).await, "KEY_LIMITED");
     assert_eq!(t.get("devices", &here).await.code(), "KEY_LIMITED");
     // Nor does it accept anything for them. The player does, on the site: without a new name, and proven by Discord.
@@ -411,10 +410,10 @@ async fn a_test_app_is_for_its_developer_and_testers() {
     let v = t.get("apps", "").await.ok();
     let app = &v["apps"][0];
     assert_eq!((app["id"].as_str(), app["state"].as_str(), app["servers"].as_str()), (Some("starblazer"), Some("test"), Some("listed")));
-    assert!(app["name"].is_null() && app["serverKeys"][0]["address"].is_null() && app["serverKeys"][0]["publicKey"].is_string(), "{app}");
+    assert!(app["name"].is_null() && app["serverKeys"][0]["shared"] == true && app["serverKeys"][0]["publicKey"].is_string(), "{app}");
     t.publish().await;
     let app = t.get("apps", "").await.ok()["apps"][0].clone();
-    assert_eq!((app["name"].as_str(), app["developer"].as_str(), app["serverKeys"][0]["address"].as_str()), (Some("Star Blazer"), Some("Dev"), Some(OURS)));
+    assert_eq!((app["name"].as_str(), app["developer"].as_str(), app["serverKeys"][0].as_object().unwrap().len()), (Some("Star Blazer"), Some("Dev"), 2));
     assert!(!app.to_string().contains("dev@example.net") && !app.to_string().contains(DEV), "{app}");
     assert_eq!(t.pass(&player, OURS, Some("starblazer")).await, "ok");
 }
@@ -475,7 +474,8 @@ async fn the_site_s_token_alone_gives_no_power() {
             (DEV, "apps/starblazer", json!({"fields": {"servers": "anyone"}})),
             (DEV, "apps/starblazer/keys", json!({})),
             (DEV, "apps/starblazer/keys/end", json!({"key": key})),
-            (DEV, "apps/starblazer/servers", json!({"name": "Mine", "address": "https://mine.example"})),
+            (DEV, "apps/starblazer/secrets", json!({})),
+            (DEV, "apps/starblazer/secrets/end", json!({"id": 1})),
             (DEV, "apps/starblazer/test-link", json!({})),
             (DEV, "apps/starblazer/testers/end", json!({"name": "Ana"})),
             (DEV, "apps/starblazer/act", json!({"as": "developer", "what": "delete"})),
@@ -496,7 +496,8 @@ async fn the_site_s_token_alone_gives_no_power() {
         assert_eq!(t.picture(png(256), proof.as_str().unwrap_or_default()).await.code(), "SIGN_IN_AGAIN");
     }
     assert_eq!(t.poll(&poll).await["state"], "waiting");
-    assert_eq!(t.site_get(DEV, "apps/starblazer").await.ok()["history"].as_array().unwrap().len(), 2, "made, and a server: nothing since");    // Whose app it is, isn't told; nor who may act as what, by asking.
+    assert_eq!(t.site_get(DEV, "apps/starblazer").await.ok()["history"].as_array().unwrap().len(), 1, "made: nothing since");
+    // Whose app it is, isn't told; nor who may act as what, by asking.
     assert_eq!(t.site_get(PLAYER, "apps/starblazer").await.code(), "APP_NOT_FOUND");
     assert_eq!(t.act(DEV, "operator", "approve", "").await.code(), "NOT_YOURS_TO_DO");
     assert_eq!(t.site_get(DEV, "review").await.code(), "NOT_YOURS_TO_DO");
@@ -521,9 +522,13 @@ async fn keys_are_replaced_while_players_update() {
     assert_eq!(pass(&old).await.code(), "APP_KEY_ENDED");
     assert_eq!(pass(&new).await.status, StatusCode::OK);
     assert_eq!(pass("starblazer").await.code(), "APP_UNKNOWN");
-    let server = t.site_get(DEV, "apps/starblazer").await.ok()["serverList"][0]["id"].clone();
-    assert_eq!(t.site(DEV, "apps/starblazer/servers/end", json!({"server": server})).await.status, StatusCode::NO_CONTENT);
-    assert_eq!(t.pass(&here, OURS, Some("starblazer")).await, "SERVER_NOT_REGISTERED");
+    // The secret the same way: the next one is there before the old one ends. Without any, the app has no servers.
+    assert!(t.site(DEV, "apps/starblazer/secrets", json!({})).await.ok()["secretKey"].as_str().unwrap().starts_with("secret_starblazer_"));
+    let secrets = t.site_get(DEV, "apps/starblazer").await.ok()["serverKeys"].clone();
+    for (secret, then) in [(&secrets[0], "ok"), (&secrets[1], "SERVER_NOT_REGISTERED")] {
+        assert_eq!(t.site(DEV, "apps/starblazer/secrets/end", json!({"id": secret["id"]})).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(t.pass(&here, OURS, Some("starblazer")).await, then);
+    }
     t.site(DEV, "apps/starblazer", json!({"fields": {"servers": "anyone"}})).await.ok();
     assert_eq!(t.pass(&here, "https://somebody.example", Some("starblazer")).await, "ok");
 }
@@ -540,23 +545,39 @@ async fn anyone_s_server_is_not_another_game_s() {
     let fields = json!({"name": "Moon Racer", "contact": "dev@example.net", "description": "Karts.", "servers": "anyone", "records": records,
         "gameSource": "https://git.example.net/moon", "serverSource": "https://git.example.net/moon-server", "steamgriddb": 1234});
     t.site(DEV, "apps", json!({"id": "moonracer", "fields": fields})).await.ok();
-    let added = t.site(DEV, "apps/moonracer/servers", json!({"name": "Europe", "address": server})).await.ok();
     // Until it is public, naming an address takes it from nobody.
-    assert_eq!(t.pass(&here, server, Some("starblazer")).await, "ok");
+    assert_eq!(t.pass(&here, records, Some("starblazer")).await, "ok");
     t.publish_app(DEV, "moonracer").await;
-    for (what, aud) in [("its server", server), ("the same", "https://EU.moonracer.example"), ("its records", records), ("the network's own", ISS), ("the site", SITE)] {
+    for (what, aud) in [("its records", records), ("the same", "https://Records.moonracer.example"), ("the network's own", ISS), ("the site", SITE)] {
         assert_eq!(t.pass(&here, aud, Some("starblazer")).await, "SERVER_NOT_REGISTERED", "{what}");
     }
     assert_eq!(t.pass(&here, "https://somebody.example", Some("starblazer")).await, "ok");
     assert_eq!(t.pass(&here, OURS, Some("starblazer")).await, "ok");
-    // Nor by calling it a server of its own. The network's own address gets it nothing either.
-    let enter = |name: &'static str, at: &'static str| t.site(DEV, "apps/starblazer/servers", json!({"name": name, "address": at}));
-    assert_eq!(enter("Mine", server).await.code(), "ADDRESS_TAKEN");
-    assert_eq!(t.site(DEV, "apps/starblazer", json!({"fields": {"records": "https://Records.moonracer.example"}})).await.code(), "ADDRESS_TAKEN");
-    enter("Theirs", SITE).await.ok();
+    // Nor by calling it its own. The network's own address gets it nothing either.
+    let enter = |app: &'static str, at: &'static str| t.site(DEV, app, json!({"fields": {"records": at}}));
+    assert_eq!(enter("apps/starblazer", "https://Records.moonracer.example").await.code(), "ADDRESS_TAKEN");
+    enter("apps/starblazer", SITE).await.ok();
     assert_eq!(t.pass(&here, SITE, Some("starblazer")).await, "SERVER_NOT_REGISTERED");
-    t.site(DEV, "apps/moonracer/servers/end", json!({"server": added["server"]["id"]})).await;
-    assert_eq!(t.pass(&here, server, Some("starblazer")).await, "ok", "it has none there any more");
+    enter("apps/moonracer", "").await.ok();
+    assert_eq!(t.pass(&here, records, Some("starblazer")).await, "ok", "it has none there any more");
+
+    // Where a server from before the apps is, the network knows: an operator said so.
+    let file = std::env::temp_dir().join(format!("identity-known-server-{}.toml", std::process::id()));
+    let known = format!("owner = \"Ana\"\n[[app]]\nid = \"oldracer\"\nname = \"Old Racer\"\ndescription = \"Karts.\"\ncontact = \"ana@example.net\"\nservers = \"listed\"\n\
+        [[app.server]]\nname = \"Europe\"\naddress = \"{server}\"\npublic_key = \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"");
+    std::fs::write(&file, known).unwrap();
+    identity::first_apps::enter(&t.registry, &config::FirstApps::load(&file).unwrap(), NOW_MS / 1000).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let mine = json!({"fields": {"gameSource": "https://git.example.net/old", "serverSource": "https://git.example.net/old", "steamgriddb": 1234}});
+    t.site(PLAYER, "apps/oldracer", mine).await.ok();
+    assert_eq!(t.pass(&here, server, Some("starblazer")).await, "ok");
+    t.publish_app(PLAYER, "oldracer").await;
+    assert_eq!(t.pass(&here, "https://EU.moonracer.example", Some("starblazer")).await, "SERVER_NOT_REGISTERED");
+    // One whose servers are all known has no others.
+    let here = t.here("Dev", &t.dock().await).await;
+    for (aud, then) in [(server, "ok"), ("https://somebody.example", "SERVER_NOT_REGISTERED")] {
+        assert_eq!(t.pass(&here, aud, Some("oldracer")).await, then, "{aud}");
+    }
 }
 
 /// What is banned holds no address. Once somebody else has it, the ban ends only after an operator has settled whose it is, or
@@ -565,6 +586,7 @@ async fn anyone_s_server_is_not_another_game_s() {
 async fn a_ban_that_ends_takes_no_address_back() {
     let t = idp(Some(apps()), &[]);
     let key = t.star_blazer().await;
+    t.site(DEV, "apps/starblazer", json!({"fields": {"records": OURS}})).await.ok();
     t.publish().await;
     let mine = t.sign_in(&key, PLAYER).await;
     // What a player of it is told who signs in now and asks for a pass.
@@ -577,8 +599,9 @@ async fn a_ban_that_ends_takes_no_address_back() {
     act("ban").await.ok();
     let fields = json!({"name": "Moon Racer", "contact": "ana@example.net", "description": "Karts.", "servers": "listed",
         "gameSource": "https://git.example.net/moon", "serverSource": "https://git.example.net/moon-server", "steamgriddb": 1234});
+    let there = async |at: &str| t.site(PLAYER, "apps/moonracer", json!({"fields": {"records": at}})).await.ok();
     t.site(PLAYER, "apps", json!({"id": "moonracer", "fields": fields})).await.ok();
-    let added = t.site(PLAYER, "apps/moonracer/servers", json!({"name": "Europe", "address": OURS})).await.ok();
+    there(OURS).await;
     t.publish_app(PLAYER, "moonracer").await;
     assert_eq!(play().await, "APP_BANNED");
 
@@ -593,16 +616,16 @@ async fn a_ban_that_ends_takes_no_address_back() {
     assert!(ban(false).await.status.is_success());
     assert_eq!(play().await, "APP_BANNED");
 
-    t.site(PLAYER, "apps/moonracer/servers/end", json!({"server": added["server"]["id"]})).await;
+    there("").await;
     assert!(t.site(MODERATOR, &appeal, json!({"lift": true, "answer": "So it is."})).await.status.is_success());
     assert_eq!(play().await, "ok");
 
     // The same by the ban of its developer alone.
     ban(true).await;
-    let added = t.site(PLAYER, "apps/moonracer/servers", json!({"name": "Again", "address": OURS})).await.ok();
+    there(OURS).await;
     assert_eq!(ban(false).await.code(), "ADDRESS_TAKEN");
     assert_eq!(play().await, "APP_BANNED", "nothing of it was done");
-    t.site(PLAYER, "apps/moonracer/servers/end", json!({"server": added["server"]["id"]})).await;
+    there("").await;
     assert!(ban(false).await.status.is_success());
     assert_eq!(play().await, "ok");
 }
