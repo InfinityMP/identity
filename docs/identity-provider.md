@@ -369,7 +369,7 @@ APP_UNKNOWN`, `APP_KEY_ENDED`, `APP_PAUSED`, `APP_BANNED`; at the end, `failed` 
 device's own key as it always did, until `unnamed_sign_in = false` (`403 APP_REQUIRED`); `GET admin/usage` counts them under
 `withoutAppKey`.
 
-**Passes.** `POST tokens` signs one for a game when its app is open and the player may play it, for a room's address if it has rooms,
+**Passes.** `POST tokens` signs one for a game when its app is open and the player may play it, for a room's address if it has rooms (`https://<code>.room.infinity.invalid`, or `https://<room>.<app's id>.invalid`, as mods from before the SDK have it),
 its records server's, the player's own business with the Identity Provider (`https://me.infinity.invalid`), and any server's address:
 where an app's servers are, the directory knows and nobody says here. Not where another public app is known to have a server (one that was
 there before the apps, "The games a network has already") or where a verified developer has their records: what anybody else types as their records server keeps nobody from

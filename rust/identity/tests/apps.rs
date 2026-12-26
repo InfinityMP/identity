@@ -546,6 +546,29 @@ async fn keys_are_replaced_while_players_update() {
     assert_eq!(t.pass(&here, "https://somebody.example", Some("starblazer")).await, "ok");
 }
 
+/// A game of rooms alone. Mods from before the SDK call a room `https://<room>.<app>.invalid`.
+#[tokio::test]
+async fn a_room_is_called_after_its_own_game() {
+    let t = idp(Some(apps()), &[]);
+    let key = t.star_blazer().await;
+    let set = |fields: Value| t.site(DEV, "apps/starblazer", json!({"fields": fields}));
+    set(json!({"servers": "none"})).await.ok();
+    t.publish().await;
+    let here = t.here("Ana", &t.sign_in(&key, PLAYER).await).await;
+    let (new, old) = ("https://hq7k2m9xd.room.infinity.invalid", "https://0123456789abcdef.starblazer.invalid");
+    for good in [new, old] {
+        assert_eq!(t.pass(&here, good, Some("starblazer")).await, "ok", "{good}");
+    }
+    assert_eq!(t.pass(&here, old, None).await, "ok", "a key that plays this game alone");
+    for bad in ["https://x.othergame.invalid", "https://x.notstarblazer.invalid", "https://starblazer.invalid", "https://x.starblazer.invalid.example.net", OURS] {
+        assert_eq!(t.pass(&here, bad, Some("starblazer")).await, "SERVER_NOT_REGISTERED", "{bad}");
+    }
+    set(json!({"rooms": false})).await.ok();
+    for room in [new, old] {
+        assert_eq!(t.pass(&here, room, Some("starblazer")).await, "SERVER_NOT_REGISTERED", "it has no rooms: {room}");
+    }
+}
+
 /// Whoever may host a server of a game: its passes are still for no server of another one, nor for the network itself.
 #[tokio::test]
 async fn anyone_s_server_is_not_another_game_s() {
