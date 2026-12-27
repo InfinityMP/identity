@@ -1825,10 +1825,13 @@ pub(crate) fn pass_gate(a: &Accounts, p: &Pass) -> Done<()> {
     let app = r.app(game)?.ok_or_else(unknown)?;
     app.open_to(r, p.uid)?;
     // Mods from before the SDK call their rooms after the game: `https://<room>.<app>.invalid`.
-    let theirs = |at: &str| at.strip_suffix(".invalid").and_then(|at| at.strip_suffix(app.id.as_str())).is_some_and(|at| at.len() > 1 && at.ends_with('.'));
+    let theirs = |at: &str| {
+        let room = at.strip_suffix(".invalid").and_then(|at| at.strip_suffix(app.id.as_str())).and_then(|at| at.strip_suffix('.'));
+        room.is_some_and(|r| !r.is_empty() && r.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-')))
+    };
     let good = match p.aud.strip_prefix("https://") {
-        Some(room) if room.ends_with(ROOM) || theirs(room) => app.rooms,
         _ if p.aud == SELF => true,
+        Some(room) if room.ends_with(ROOM) || theirs(room) => app.rooms,
         _ if network => false,
         _ => {
             let keys: Vec<_> = r.server_keys(&app.id)?.into_iter().filter(|k| k.ended.is_none()).collect();

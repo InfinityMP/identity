@@ -560,7 +560,7 @@ async fn a_room_is_called_after_its_own_game() {
         assert_eq!(t.pass(&here, good, Some("starblazer")).await, "ok", "{good}");
     }
     assert_eq!(t.pass(&here, old, None).await, "ok", "a key that plays this game alone");
-    for bad in ["https://x.othergame.invalid", "https://x.notstarblazer.invalid", "https://starblazer.invalid", "https://x.starblazer.invalid.example.net", OURS] {
+    for bad in ["https://x.othergame.invalid", "https://a.b.starblazer.invalid", "https://x.notstarblazer.invalid", "https://starblazer.invalid", "https://x.starblazer.invalid.example.net", OURS] {
         assert_eq!(t.pass(&here, bad, Some("starblazer")).await, "SERVER_NOT_REGISTERED", "{bad}");
     }
     set(json!({"rooms": false})).await.ok();
