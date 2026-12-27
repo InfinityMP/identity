@@ -379,7 +379,8 @@ gets passes for those alone. **So a server has to look at the `game` of a pass i
 game's players walk in, and whoever made that game can send them. An address belongs to the first public app that enters it (`409
 ADDRESS_TAKEN` for the next, also when an operator approves one); nobody proves that it is theirs, so an operator can change that app's fields and enter it for its owner. A banned app holds none, and its ban ends (`409 ADDRESS_TAKEN` too) only when nobody else has what it had. This compares the
 text, but for upper and lower case: the same server by another name, port or number is another address, whose passes are no
-good at a server that takes its own address alone. Else `403` with `APP_UNKNOWN`, `APP_PAUSED`, `APP_BANNED`,
+good at a server that takes its own address alone. A server that moves is in `[apps.moved]` ("<old address>" = "<new address>"): released games
+go on asking for a pass for the address that they know, get it where the new one is good, and the server takes both. The two are one address here: whoever has the new one has the old one too. Else `403` with `APP_UNKNOWN`, `APP_PAUSED`, `APP_BANNED`,
 `APP_TEST_ONLY`, `APP_HAS_NO_SECRET` or `SERVER_NOT_REGISTERED`, and a sentence the game can show. A pause puts nobody out of a match: passes run
 out within minutes. `appKey` in the call, which a game sends when `POST presence` answered `"apps": true`, is the copy's own app
 key: once that has ended, `403 APP_KEY_ENDED`. The app somebody signed in with counts as well: nobody plays
@@ -810,6 +811,8 @@ server. What it then shows (boards, records, profile stats) is read from those f
 - `GET admin/stats` `{"registered", "online", "playing", "games": {id: {"playing", "initials"}}, "otherGames"}`:
   counts for a public status page, with one or two initials of each gamertag playing, never a name. Loopback only,
   with its own token (`[identity] stats_token_file`), which opens nothing else;
+- `POST presence {"name", "pin", "quiet"}`: a launcher's sign-in. With `quiet` (optional; the answer has it too) it is one that waits in the tray: it opens
+  the same calls and gets the same tokens, but friends don't see its player online, no count has them, and an activity set on it is ignored;
 - `PUT|DELETE presence/activity` `{"game", "server", "joinable"}`: what the player plays and where; friends see
   `"state": "playing"` with those three fields, and `"gameName"` when the Identity
   Provider's `[games]` table names that game (`starblazer = "Star Blazer"`): the operator's name, never the player's.

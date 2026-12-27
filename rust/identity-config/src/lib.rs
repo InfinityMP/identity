@@ -120,6 +120,10 @@ pub struct AppsCfg {
     /// The games the network has already when it turns this on ([`FirstApps`]): entered at start, unless their id is taken.
     #[serde(default)]
     pub first_apps: Option<PathBuf>,
+    /// Servers that moved, by the address they had: released games go on asking for a pass for that one, and get it as if they had
+    /// asked for the new one. The server has to take both.
+    #[serde(default)]
+    pub moved: std::collections::BTreeMap<String, String>,
     /// The network's own programs.
     #[serde(default)]
     pub programs: Vec<ProgramCfg>,
@@ -498,6 +502,10 @@ impl IdentityConfig {
             if !p.unnamed_for.iter().flatten().all(|a| a == "rooms" || base_url(a)) {
                 return Err(ConfigError::Invalid("apps.unnamed_for: each one http(s)://host[:port], no path, as the server's endpoint, or rooms"));
             }
+            let moved_on = |at: &String| p.moved.keys().any(|old| old.eq_ignore_ascii_case(at));
+            if !p.moved.iter().all(|(old, new)| base_url(old) && base_url(new) && !moved_on(new)) {
+                return Err(ConfigError::Invalid("[apps.moved]: \"<old>\" = \"<new>\", each http(s)://host[:port], no path, and the new one where it is now"));
+            }
             if p.testers > 1000 || !(1..=100).contains(&p.per_developer) {
                 return Err(ConfigError::Invalid("apps.testers must be 0..1000 and apps.per_developer 1..100"));
             }
@@ -641,12 +649,14 @@ mod tests {
         assert_eq!((a.site_url.as_str(), a.testers, a.per_developer, a.unnamed_for), ("https://play.example.net", 25, 10, None));
         assert!(a.unnamed_sign_in);
         let only = load(discord, &format!("{apps}unnamed_for=[\"rooms\", \"https://old.example:8000\"]\nunnamed_sign_in=false\n")).unwrap().apps.unwrap();
-        assert!(only.unnamed_for.is_some_and(|l| l.len() == 2) && !only.unnamed_sign_in);
+        assert!(only.unnamed_for.is_some_and(|l| l.len() == 2) && !only.unnamed_sign_in && only.moved.is_empty());
+        let moved = load(discord, &format!("{apps}[apps.moved]\n\"https://old.example\"=\"https://new.example\"\n")).unwrap().apps.unwrap();
+        assert_eq!(moved.moved["https://old.example"], "https://new.example");
         assert!(a.site_token_file.is_absolute() && a.programs.is_empty());
         let own = load(discord, &format!("{apps}[[apps.programs]]\nid=\"dock\"\nname=\"Dock\"\nkey=\"app_dock_0123456789abcdef01234567\"\nimage=\"dock.png\"\n"));
         assert!(own.unwrap().apps.unwrap().programs[0].image.as_ref().unwrap().is_absolute());
         assert!(load("", apps).is_err(), "without Discord");
-        for bad in ["operators=[\"alex\"]", "moderator_role=\"mods\"", "moderator_role=\"1561214669320880777\"", "unnamed_for=[\"play.example.net\"]", "per_developer=0"] {
+        for bad in ["operators=[\"alex\"]", "moderator_role=\"mods\"", "moderator_role=\"1561214669320880777\"", "unnamed_for=[\"play.example.net\"]", "per_developer=0", "[apps.moved]\n\"https://old.example\"=\"new.example\"", "[apps.moved]\n\"https://a.example\"=\"https://B.example\"\n\"https://b.example\"=\"https://c.example\""] {
             assert!(load(discord, &format!("{apps}{bad}\n")).is_err(), "{bad}");
         }
         assert!(load(discord, "[apps]\nsite_url=\"https://play.example.net/apps\"\nsite_token_file=\"t\"\n").is_err());

@@ -158,6 +158,8 @@ pub struct Apps {
     pub operators: Vec<String>,
     pub moderator_role: Option<String>,
     pub unnamed_for: Option<Vec<String>>,
+    /// Where a server is now, by the address it had ([`config::AppsCfg::moved`]).
+    pub moved: BTreeMap<String, String>,
     /// Every sign-in names its app ([`config::AppsCfg::unnamed_sign_in`]).
     pub sign_in_needs_key: bool,
     pub testers: usize,
@@ -213,6 +215,7 @@ impl Apps {
             operators: cfg.operators.clone(),
             moderator_role: cfg.moderator_role.clone(),
             unnamed_for: cfg.unnamed_for.clone(),
+            moved: cfg.moved.clone(),
             sign_in_needs_key: !cfg.unnamed_sign_in,
             seal_key: cfg.seal_key.as_deref().map(public_key).transpose().map_err(|_| "apps.seal_key is the public key that `identity-server seal new-key` showed")?,
             unasked: !cfg.approval,
@@ -222,6 +225,11 @@ impl Apps {
         };
         cfg.programs.iter().try_for_each(|p| apps.add_program(p))?;
         Ok(apps)
+    }
+
+    /// The address of a server as it is now, for whatever it was or is.
+    fn now_at(&self, address: &str) -> String {
+        self.moved.iter().find(|(old, _)| old.eq_ignore_ascii_case(address)).map_or(address, |(_, new)| new).to_ascii_lowercase()
     }
 
     pub fn add_program(&mut self, p: &config::ProgramCfg) -> Result<(), String> {
@@ -1003,11 +1011,19 @@ fn name_free(tx: &Transaction, app: &App) -> Done<()> {
     }
 }
 
+/// Whether two addresses in SQL are the same server's: also the one it had and the one it has now ([`Registry::set_moved`]).
+fn same_place(one: &str, other: &str) -> String {
+    let now_at = |a: &str| format!("coalesce((SELECT now_at FROM moved WHERE old = lower({a})), lower({a}))");
+    format!("{} = {}", now_at(one), now_at(other))
+}
+
 /// The app that is public, another than `id`, and has its server or its records server there. One that is banned holds nothing.
 fn whose(db: &Connection, id: &str, address: &str) -> Done<Option<App>> {
     let sql = format!(
-        "{APP} WHERE a.id <> ?1 AND a.public IS NOT NULL AND (lower(a.records) = lower(?2)
-             OR EXISTS (SELECT 1 FROM app_servers s WHERE s.app = a.id AND s.ended IS NULL AND lower(s.address) = lower(?2)))"
+        "{APP} WHERE a.id <> ?1 AND a.public IS NOT NULL AND ({}
+             OR EXISTS (SELECT 1 FROM app_servers s WHERE s.app = a.id AND s.ended IS NULL AND {}))",
+        same_place("a.records", "?2"),
+        same_place("s.address", "?2")
     );
     Ok(db.query(&sql, [id, address], app_row)?.into_iter().find(|a| a.state() != "banned"))
 }
@@ -1016,8 +1032,8 @@ fn whose(db: &Connection, id: &str, address: &str) -> Done<Option<App>> {
 /// server, or where a developer we know keeps scores: what anybody else types keeps nobody from playing.
 fn another_s(db: &Connection, id: &str, address: &str) -> Done<bool> {
     let theirs = |what: &str| db.query(&format!("{APP} WHERE a.id <> ?1 AND a.public IS NOT NULL AND {what}"), [id, address], app_row);
-    let known = theirs("EXISTS (SELECT 1 FROM app_servers s WHERE s.app = a.id AND s.ended IS NULL AND lower(s.address) = lower(?2))")?;
-    let records = theirs("lower(a.records) = lower(?2)")?;
+    let known = theirs(&format!("EXISTS (SELECT 1 FROM app_servers s WHERE s.app = a.id AND s.ended IS NULL AND {})", same_place("s.address", "?2")))?;
+    let records = theirs(&same_place("a.records", "?2"))?;
     Ok(known.iter().any(|a| a.state() != "banned") || records.iter().any(|a| a.state() != "banned" && a.verified()))
 }
 
@@ -1068,6 +1084,17 @@ impl Registry {
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
+    }
+
+    /// The servers that moved ([`config::AppsCfg::moved`]).
+    pub(crate) fn set_moved(&self, moved: &BTreeMap<String, String>) -> Done<()> {
+        self.apps_tx(|tx| {
+            tx.execute("DELETE FROM moved", ())?;
+            for (old, new) in moved {
+                tx.execute("INSERT INTO moved (old, now_at) VALUES (lower(?1), lower(?2))", [old, new])?;
+            }
+            Ok(())
+        })
     }
 
     fn apps_where(&self, clause: &str, p: impl Params) -> Done<Vec<App>> {
@@ -1835,7 +1862,8 @@ pub(crate) fn pass_gate(a: &Accounts, p: &Pass) -> Done<()> {
         _ if network => false,
         _ => {
             let keys: Vec<_> = r.server_keys(&app.id)?.into_iter().filter(|k| k.ended.is_none()).collect();
-            let own = app.records.eq_ignore_ascii_case(p.aud) || keys.iter().any(|k| k.address.eq_ignore_ascii_case(p.aud));
+            let at = apps.now_at(p.aud);
+            let own = apps.now_at(&app.records) == at || keys.iter().any(|k| apps.now_at(&k.address) == at);
             // Where the servers with its secret are, nobody says here: the directory knows, and each looks at which game a pass is for.
             let anywhere = app.servers == "anyone" || (app.servers == "listed" && keys.iter().any(ServerKey::is_secret));
             // Never what is known to be another public app's: that one's server may not look at the game.

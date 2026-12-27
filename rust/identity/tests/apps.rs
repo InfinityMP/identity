@@ -619,6 +619,55 @@ async fn anyone_s_server_is_not_another_game_s() {
     }
 }
 
+/// A game that keeps scores at one address and nowhere else: when that server gets another name, what players have goes on.
+#[tokio::test]
+async fn a_server_that_moved_is_found_by_both_its_names() {
+    let (old, new) = ("https://records.old.example", "https://records.new.example");
+    let mut moved = apps();
+    moved.moved = [(old.to_string(), new.to_string())].into();
+    for (with, then) in [(moved, "ok"), (apps(), "SERVER_NOT_REGISTERED")] {
+        let t = idp(Some(with), &[]);
+        let key = t.star_blazer().await;
+        t.site(DEV, "apps/starblazer", json!({"fields": {"servers": "none", "rooms": true, "records": new}})).await.ok();
+        t.publish().await;
+        let here = t.here("Ana", &t.sign_in(&key, PLAYER).await).await;
+        assert_eq!(t.pass(&here, new, Some("starblazer")).await, "ok");
+        assert_eq!(t.pass(&here, old, Some("starblazer")).await, then);
+        assert_eq!(t.pass(&here, "https://Records.old.example", Some("starblazer")).await, then);
+        assert_eq!(t.pass(&here, "https://records.other.example", Some("starblazer")).await, "SERVER_NOT_REGISTERED");
+    }
+}
+
+/// Its old address is nobody else's: not for a game that anybody may host, and not for whoever writes it on the page of their own.
+#[tokio::test]
+async fn the_address_a_server_had_stays_its_games() {
+    let (old, new) = ("https://records.old.example", "https://records.new.example");
+    // Before the game's page has the new address, and after.
+    for theirs in [old, new] {
+        let mut moved = apps();
+        moved.moved = [(old.to_string(), new.to_string())].into();
+        let t = idp(Some(moved), &[]);
+        let key = t.star_blazer().await;
+        t.site(DEV, "apps/starblazer", json!({"fields": {"servers": "none", "rooms": true, "records": theirs}})).await.ok();
+        t.publish().await;
+        assert_eq!(t.site(BOSS, "developers", json!({"app": "starblazer", "verified": true})).await.status, StatusCode::NO_CONTENT);
+        let here = t.here("Ana", &t.sign_in(&key, PLAYER).await).await;
+        for at in [old, new] {
+            assert_eq!(t.pass(&here, at, Some("starblazer")).await, "ok", "{theirs}: {at}");
+        }
+        let fields = json!({"name": "Moon Racer", "contact": "dev@example.net", "description": "Karts.", "servers": "anyone",
+            "gameSource": "https://git.example.net/moon", "serverSource": "https://git.example.net/moon-server", "steamgriddb": 1234});
+        t.site(PLAYER, "apps", json!({"id": "moonracer", "fields": fields})).await.ok();
+        t.publish_app(PLAYER, "moonracer").await;
+        let here = t.here("Dev", &t.dock().await).await;
+        for at in [old, new, "https://Records.OLD.example"] {
+            assert_eq!(t.pass(&here, at, Some("moonracer")).await, "SERVER_NOT_REGISTERED", "{theirs}: {at}");
+            assert_eq!(t.site(PLAYER, "apps/moonracer", json!({"fields": {"records": at}})).await.code(), "ADDRESS_TAKEN", "{theirs}: {at}");
+        }
+        assert_eq!(t.pass(&here, "https://eu.moonracer.example", Some("moonracer")).await, "ok");
+    }
+}
+
 /// What is banned holds no address. Once somebody else has it, the ban ends only after an operator has settled whose it is, or
 /// both would have it.
 #[tokio::test]

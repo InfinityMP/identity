@@ -88,6 +88,8 @@ starblazermp = "starblazer"
                                                                # this key too, which is on no server: `identity-server seal new-key`
                                                                # shows it (the docs, "The seal")
 # first_apps = "first-apps.toml"                               # the games you have already, entered at start (the docs show one)
+# [apps.moved]                                                 # servers with a new address: released games ask for a pass for
+# "https://old.example.net" = "https://new.example.net"        # the old one, and get it (the server has to take both)
 # [[apps.programs]]                                            # your own launcher, or your app for a console: it plays every
 # id = "examplelauncher"                                       # game, and is no developer's app (one table for each)
 # name = "Example Launcher"

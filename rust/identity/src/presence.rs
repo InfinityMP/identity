@@ -3,9 +3,12 @@
 // Free software under the GNU AGPL v3 or later (LICENSE), with the terms in ADDITIONAL-TERMS.md.
 //! Launcher presence: a profile signed in with its PIN, without a seat. It
 //! is what the friends API authenticates with, and it is what "online"
-//! means for friends: the launcher is running (window or tray). It never
+//! means for friends: the launcher is running. It never
 //! touches the seat pool. In memory: a seat-server restart signs launchers
 //! out, and they sign in again with the PIN.
+//!
+//! A quiet one is a launcher that waits in the tray: it opens the same calls,
+//! and shows and counts its player nowhere.
 //!
 //! A presence lasts `TTL_MS` past its last request (the friends long-poll
 //! keeps it fresh), and is bound to the PIN hash it was made with: a new
@@ -28,7 +31,15 @@ struct Entry {
     name: String,
     pin_hash: String,
     last_seen: u64,
+    quiet: bool,
     activity: Option<Activity>,
+}
+
+impl Entry {
+    /// It shows its player to friends.
+    fn shows(&self, now: u64) -> bool {
+        !self.quiet && now.saturating_sub(self.last_seen) <= TTL_MS
+    }
 }
 
 /// What a signed-in launcher says its player is doing: the game (its product id, e.g. `starblazer`), the server it
@@ -68,13 +79,18 @@ pub struct Who {
 impl Presence {
     /// A new presence for a profile whose PIN was just checked.
     pub fn sign_in(&mut self, name: &str, pin_hash: &str, now: u64) -> String {
+        self.enter(name, pin_hash, false, now)
+    }
+
+    /// The same, quiet if `quiet`.
+    pub fn enter(&mut self, name: &str, pin_hash: &str, quiet: bool, now: u64) -> String {
         self.sweep(now);
         let key = names::key(name);
         // Oldest presences of this profile make room.
         let mut mine: Vec<(String, u64)> =
             self.tokens.iter().filter(|(_, e)| e.key == key).map(|(t, e)| (t.clone(), e.last_seen)).collect();
         mine.sort_by_key(|(_, seen)| *seen);
-        let was_online = !mine.is_empty();
+        let was_online = self.online(&key, now);
         while mine.len() >= MAX_PER_NAME {
             let (t, _) = mine.remove(0);
             self.tokens.remove(&t);
@@ -84,9 +100,9 @@ impl Presence {
         let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
         self.tokens.insert(
             token.clone(),
-            Entry { key, name: name.to_string(), pin_hash: pin_hash.into(), last_seen: now, activity: None },
+            Entry { key: key.clone(), name: name.to_string(), pin_hash: pin_hash.into(), last_seen: now, quiet, activity: None },
         );
-        if !was_online {
+        if self.online(&key, now) != was_online {
             self.changes += 1;
         }
         token
@@ -107,7 +123,7 @@ impl Presence {
 
     pub fn end(&mut self, token: &str) {
         if let Some(e) = self.tokens.remove(token) {
-            if !self.tokens.values().any(|x| x.key == e.key) {
+            if !e.quiet && !self.tokens.values().any(|x| x.key == e.key && !x.quiet) {
                 self.changes += 1;
             }
         }
@@ -124,10 +140,10 @@ impl Presence {
     }
 
     /// What the presence behind `token` is doing now (`None`: nothing, at the menu). Friends are told when it
-    /// changes. False when there is no such presence.
+    /// changes; a quiet one does nothing. False when there is no such presence.
     pub fn set_activity(&mut self, token: &str, activity: Option<Activity>) -> bool {
         let Some(e) = self.tokens.get_mut(token) else { return false };
-        if e.activity != activity {
+        if !e.quiet && e.activity != activity {
             e.activity = activity;
             self.changes += 1;
         }
@@ -144,14 +160,14 @@ impl Presence {
     }
 
     pub fn online(&self, key: &str, now: u64) -> bool {
-        self.tokens.values().any(|e| e.key == key && now.saturating_sub(e.last_seen) <= TTL_MS)
+        self.tokens.values().any(|e| e.key == key && e.shows(now))
     }
 
     /// How many profiles are online, and the [`names::initials`] of each one playing, by game, in alphabetical
     /// order (a profile counts once, by its [`Self::activity`], however many devices it is signed in on).
     pub fn totals(&self, now: u64) -> (usize, BTreeMap<String, Vec<String>>) {
         let mut latest: HashMap<&str, Option<&Entry>> = HashMap::new();
-        for e in self.tokens.values().filter(|e| now.saturating_sub(e.last_seen) <= TTL_MS) {
+        for e in self.tokens.values().filter(|e| e.shows(now)) {
             let best = latest.entry(&e.key).or_default();
             if e.activity.is_some() && best.is_none_or(|b| e.last_seen > b.last_seen) {
                 *best = Some(e);
@@ -198,6 +214,35 @@ mod tests {
         assert!(p.online("ana", 50_000 + TTL_MS));
         assert!(p.touch(&t, 50_001 + TTL_MS).is_none());
         assert!(!p.online("ana", 50_001 + TTL_MS));
+    }
+
+    #[test]
+    fn a_quiet_one_opens_the_door_and_shows_nobody() {
+        let mut p = Presence::default();
+        let c = p.changes();
+        let tray = p.enter("Ana", "h", true, 0);
+        assert_eq!(p.touch(&tray, 1).unwrap().name, "Ana");
+        assert!(p.set_activity(&tray, Some(Activity { game: "starblazer".into(), server: "https://play.example.net".into(), joinable: true })));
+        assert_eq!((p.online("ana", 1), p.activity("ana", 1), p.totals(1).0, p.changes()), (false, None, 0, c));
+        // The window opens, and goes to the tray again.
+        let window = p.sign_in("Ana", "h", 2);
+        assert_eq!((p.online("ana", 2), p.totals(2).0, p.changes()), (true, 1, c + 1));
+        p.end(&tray);
+        assert_eq!((p.online("ana", 3), p.changes()), (true, c + 1));
+        let tray = p.enter("Ana", "h", true, 4);
+        p.end(&window);
+        assert_eq!((p.online("ana", 5), p.changes()), (false, c + 2), "friends hear of it at once");
+        p.end_name("Ana");
+        assert!(p.touch(&tray, 6).is_none());
+        // The one that shows makes room for the last of too many.
+        p.sign_in("Ana", "h", 7);
+        for n in 0..MAX_PER_NAME as u64 {
+            assert!(p.online("ana", 8 + n));
+            let c = p.changes();
+            p.enter("Ana", "h", true, 8 + n);
+            assert_eq!(p.changes() - c, !p.online("ana", 8 + n) as u64);
+        }
+        assert!(!p.online("ana", 100));
     }
 
     #[test]

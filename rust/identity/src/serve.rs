@@ -183,6 +183,9 @@ pub async fn serve(cfg: &config::IdentityConfig) -> Result<(), Box<dyn std::erro
         ),
         _ => println!("apps: off (passes for any game)"),
     }
+    for (old, new) in cfg.apps.iter().flat_map(|p| &p.moved) {
+        println!("apps: the server at {old} is at {new} now; a pass for either is good for its game ([apps.moved])");
+    }
     let p = provider.accounts().privacy();
     println!(
         "privacy policy {} ({}), consent {}",

@@ -126,6 +126,40 @@ async fn a_profile_shows_presence_to_friends_and_the_friends_list_by_its_owners_
     assert_eq!((st, code(&v)), (StatusCode::BAD_REQUEST, "VISIBILITY_INVALID"));
 }
 
+/// A launcher in the tray: its player hears from friends, and looks to all of them as if they were away.
+#[tokio::test]
+async fn a_quiet_sign_in_shows_its_player_to_nobody() {
+    let (app, _) = idp();
+    let (st, r) = call(&app, "POST", "/identity/v1/profiles", None, Some(json!({"name": "Ana"}))).await;
+    assert_eq!(st, StatusCode::CREATED, "{r}");
+    let pin = r["pin"].as_str().unwrap().to_string();
+    let sign_in = async |more: Value| {
+        let mut b = json!({"name": "Ana", "pin": pin});
+        b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let (st, r) = call(&app, "POST", "/identity/v1/presence", None, Some(b)).await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+        (r["token"].as_str().unwrap().to_string(), r.get("quiet").cloned())
+    };
+    let (tray, said) = sign_in(json!({"quiet": true})).await;
+    assert_eq!(said, Some(json!(true)));
+    let bo = player(&app, "Bia").await;
+    befriend(&app, ("Ana", &tray), ("Bia", &bo)).await;
+    let seen = async || call(&app, "GET", "/identity/v1/friends", Some(&bo), None).await.1["friends"][0]["state"].clone();
+    let activity = json!({"game": "moonracer", "server": "https://play.example.net:7000", "joinable": true});
+    assert_eq!(call(&app, "PUT", "/identity/v1/presence/activity", Some(&tray), Some(activity)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(seen().await, "offline");
+    // What it is for: friends and passes.
+    let (st, v) = call(&app, "GET", "/identity/v1/friends", Some(&tray), None).await;
+    assert_eq!((st, v["friends"][0]["state"].as_str()), (StatusCode::OK, Some("online")));
+    let (st, v) = call(&app, "POST", "/identity/v1/tokens", Some(&tray), Some(json!({"aud": "https://site.example.net"}))).await;
+    assert_eq!((st, v["token"].is_string()), (StatusCode::OK, true), "{v}");
+    // The window opens and closes.
+    let (window, said) = sign_in(json!({})).await;
+    assert_eq!((said, seen().await), (None, json!("online")));
+    assert_eq!(call(&app, "DELETE", "/identity/v1/presence", Some(&window), None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(seen().await, "offline");
+}
+
 #[tokio::test]
 async fn profiles_need_a_sign_in_and_a_real_gamertag() {
     let (app, _) = idp();

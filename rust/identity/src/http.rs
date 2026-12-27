@@ -137,6 +137,9 @@ impl Accounts {
         if let Some(key) = apps.as_ref().and_then(|a| a.seal_key.clone()) {
             let _ = self.registry.seal_key.set(key);
         }
+        if let Some(a) = &apps {
+            self.registry.set_moved(&a.moved).expect("a table of this program's own");
+        }
         self.registry.unasked.store(apps.as_ref().is_some_and(|a| a.unasked), std::sync::atomic::Ordering::Relaxed);
         self.apps = apps;
         self
@@ -944,6 +947,9 @@ async fn admin_report_action(
 struct PresenceBody {
     name: String,
     pin: String,
+    /// The launcher waits in the tray: nobody sees its player online.
+    #[serde(default)]
+    quiet: bool,
 }
 
 /// The launcher signs in with name + PIN (never takes a seat). Same PIN
@@ -981,7 +987,7 @@ async fn presence_sign_in(
             if let Err(r) = crate::apps::key_gate(&s, &display, &hash) {
                 return r;
             }
-            let token = s.presence.lock().unwrap().sign_in(&display, &hash, now);
+            let token = s.presence.lock().unwrap().enter(&display, &hash, b.quiet, now);
             let mut answer = json!({
                 "token": token,
                 "name": display,
@@ -991,6 +997,9 @@ async fn presence_sign_in(
                 "privacyVersion": s.privacy.version,
                 "privacyEnforced": s.privacy.enforce,
             });
+            if b.quiet {
+                answer["quiet"] = json!(true);
+            }
             // `/tokens` takes the key of the app that asks.
             if s.apps.is_some() {
                 answer["apps"] = json!(true);

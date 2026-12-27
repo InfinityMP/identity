@@ -306,8 +306,10 @@ impl Sqlite {
         conn.set_prepared_statement_cache_capacity(128);
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         // Per connection, and a no-op inside a transaction: set it first.
-        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;")?;
         conn.execute_batch(SCHEMA)?;
+        // Where servers are now, by the address they had: this connection's own, filled at the start (Registry::set_moved).
+        conn.execute_batch("CREATE TEMP TABLE moved (old TEXT PRIMARY KEY, now_at TEXT NOT NULL);")?;
         // Databases made before reports had a kind (1.2.0) get the column, every row a voice report.
         let has_kind: bool =
             conn.query_row("SELECT COUNT(*) FROM pragma_table_info('reports') WHERE name = 'kind'", [], |r| r.get::<_, i64>(0))? > 0;
