@@ -227,9 +227,14 @@ impl Apps {
         Ok(apps)
     }
 
+    /// Where the server went that had this address.
+    pub(crate) fn moved_to(&self, address: &str) -> Option<&str> {
+        self.moved.iter().find(|(old, _)| old.eq_ignore_ascii_case(address)).map(|(_, new)| new.as_str())
+    }
+
     /// The address of a server as it is now, for whatever it was or is.
     fn now_at(&self, address: &str) -> String {
-        self.moved.iter().find(|(old, _)| old.eq_ignore_ascii_case(address)).map_or(address, |(_, new)| new).to_ascii_lowercase()
+        self.moved_to(address).unwrap_or(address).to_ascii_lowercase()
     }
 
     pub fn add_program(&mut self, p: &config::ProgramCfg) -> Result<(), String> {

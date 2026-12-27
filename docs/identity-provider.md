@@ -813,8 +813,8 @@ server. What it then shows (boards, records, profile stats) is read from those f
   with its own token (`[identity] stats_token_file`), which opens nothing else;
 - `POST presence {"name", "pin", "quiet"}`: a launcher's sign-in. With `quiet` (optional; the answer has it too) it is one that waits in the tray: it opens
   the same calls and gets the same tokens, but friends don't see its player online, no count has them, and an activity set on it is ignored;
-- `PUT|DELETE presence/activity` `{"game", "server", "joinable"}`: what the player plays and where; friends see
-  `"state": "playing"` with those three fields, and `"gameName"` when the Identity
+- `PUT|DELETE presence/activity` `{"game", "server", "joinable"}`: what the player plays and where (a server in `[apps.moved]` is told by its new
+  address, the one in the lists); friends see `"state": "playing"` with those three fields, and `"gameName"` when the Identity
   Provider's `[games]` table names that game (`starblazer = "Star Blazer"`): the operator's name, never the player's.
   A new game is named there, with no update of the other games' mods;
 - `POST tokens {"aud", "game", "appKey"}` (bearer: the launcher's presence token; `game` and `appKey` optional): an identity token for that

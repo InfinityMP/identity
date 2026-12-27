@@ -1043,6 +1043,10 @@ async fn activity_set(State(s): State<Accounts>, h: HeaderMap, Json(mut a): Json
         return error(StatusCode::BAD_REQUEST, "ACTIVITY_INVALID", "game: 1-24 of a-z 0-9 -; server: http(s)://host[:port]");
     }
     a.game = s.game_id(a.game);
+    // A released game names its server by the address it knows; friends look for it in the lists, which have the new one.
+    if let Some(new) = s.apps.as_ref().and_then(|p| p.moved_to(&a.server)) {
+        a.server = new.to_string();
+    }
     if let Err(r) = plays(&s, &who, Some(&a.game)) {
         return r;
     }

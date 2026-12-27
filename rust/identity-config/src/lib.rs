@@ -121,7 +121,7 @@ pub struct AppsCfg {
     #[serde(default)]
     pub first_apps: Option<PathBuf>,
     /// Servers that moved, by the address they had: released games go on asking for a pass for that one, and get it as if they had
-    /// asked for the new one. The server has to take both.
+    /// asked for the new one. The server has to take both. Friends of whoever plays there are told the new one.
     #[serde(default)]
     pub moved: std::collections::BTreeMap<String, String>,
     /// The network's own programs.

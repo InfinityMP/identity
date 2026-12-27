@@ -638,6 +638,28 @@ async fn a_server_that_moved_is_found_by_both_its_names() {
     }
 }
 
+/// Whoever joins a friend looks for their server in the lists, which know it by its new address alone.
+#[tokio::test]
+async fn friends_are_told_where_a_server_that_moved_is_now() {
+    let (old, new) = ("https://play.old.example", "https://play.new.example");
+    let mut moved = apps();
+    moved.moved = [(old.to_string(), new.to_string())].into();
+    for (with, then) in [(moved, new), (apps(), old)] {
+        let t = idp(Some(with), &[]);
+        let key = t.star_blazer().await;
+        t.publish().await;
+        let (ana, dev) = (t.here("Ana", &t.sign_in(&key, PLAYER).await).await, t.here("Dev", &t.dock().await).await);
+        t.post("friends", &ana, json!({"name": "Dev"})).await;
+        t.post("friends/Ana/accept", &dev, json!({})).await;
+        for (at, then) in [(old, then), (new, new), ("https://play.other.example", "https://play.other.example")] {
+            let playing = json!({"game": "starblazer", "server": at, "joinable": true}).to_string();
+            assert_eq!(t.send("PUT", "/identity/v1/presence/activity", &ana, playing).await.status, StatusCode::NO_CONTENT);
+            let friend = &t.get("friends", &dev).await.json()["friends"][0];
+            assert_eq!((friend["name"].as_str(), friend["server"].as_str()), (Some("Ana"), Some(then)), "{at}");
+        }
+    }
+}
+
 /// Its old address is nobody else's: not for a game that anybody may host, and not for whoever writes it on the page of their own.
 #[tokio::test]
 async fn the_address_a_server_had_stays_its_games() {
