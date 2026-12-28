@@ -460,6 +460,46 @@ async fn a_server_learns_which_of_its_seated_players_no_longer_play() {
     assert_eq!((st, r["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("TOO_MANY_TOKENS")));
 }
 
+/// The token says what its player plays on when the software that asked said so, and nothing where that isn't known.
+#[tokio::test]
+async fn a_token_says_what_it_is_played_on() {
+    let app = app(Policy::default());
+    let ana = sign_up(&app, "Ana").await;
+    let (_, k) = call(&app, "GET", "/identity/v1/keys", None, None).await;
+    let mut v = Verifier::new(ISS);
+    v.add("id1", k["keys"][0]["publicKey"].as_str().unwrap()).unwrap();
+    const HEADER: &str = "infinity-platform";
+    const AGENT: &str = "user-agent";
+    type Headers = &'static [(&'static str, &'static str)];
+    let cases: &[(Headers, Option<&str>)] = &[
+        (&[], None),
+        (&[(HEADER, "pc")], Some("pc")),
+        (&[(HEADER, "ps5"), (AGENT, "infinity-sdk/1.0.0")], Some("ps5")),
+        (&[(HEADER, "switch")], Some("switch")),
+        (&[(HEADER, "PS5")], None),
+        (&[(HEADER, "toaster")], None),
+        (&[(HEADER, "")], None),
+        // The Switch patches that are out already; what they'd say in the header counts first.
+        (&[(AGENT, "infinity-switch-game")], Some("switch")),
+        (&[(AGENT, "infinity-switch-game"), (HEADER, "\u{e9}")], None),
+        (&[(AGENT, "infinity-switch-game"), (HEADER, "toaster")], None),
+        (&[(AGENT, "infinity-switch-gamepad")], None),
+        (&[(AGENT, "infinity-sdk/1.0.0")], None),
+    ];
+    for (headers, want) in cases {
+        let mut r = Request::builder().method("POST").uri("/identity/v1/tokens").header("content-type", "application/json");
+        r = r.header("authorization", format!("Bearer {ana}"));
+        for (name, value) in *headers {
+            r = r.header(*name, *value);
+        }
+        let res = app.clone().oneshot(r.body(Body::from(json!({"aud": SF}).to_string())).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{headers:?}");
+        let r: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let claims = v.verify(r["token"].as_str().unwrap(), Some(SF), NOW_MS / 1000).unwrap();
+        assert_eq!(claims.platform.as_deref(), *want, "{headers:?}");
+    }
+}
+
 /// An Identity Provider that moved (public_url the new name, also_issuer the old one) answers as the name it was
 /// reached by: a server or launcher that knows only the old name sees only it, in the keys, the status and its tokens.
 #[tokio::test]

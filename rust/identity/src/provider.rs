@@ -38,7 +38,7 @@ use crate::http::{bearer, client_ip, error, me, member, no_store, owner, plays, 
 use crate::limits;
 use crate::presence::valid_game;
 use crate::registry::{Registry, RegistryError};
-use crate::token::{valid_audience, Issuer, Subject, TokenError};
+use crate::token::{valid_audience, Issuer, Subject, TokenError, PLATFORMS};
 use crate::usage::Usage;
 
 /// The prefix the Identity Provider serves everything under.
@@ -219,6 +219,19 @@ struct TokenBody {
     app_key: Option<String>,
 }
 
+/// The header in which software says what it runs on, one of [`PLATFORMS`]. A header and no field of the
+/// body: an Identity Provider from before it passes over it, where it would refuse a field that it doesn't know.
+const PLATFORM: &str = "infinity-platform";
+
+/// What the player plays on, as the software that asks says. The patches of Switch games say it in their name alone
+/// (infinity-sdk, `switch`), those that are out already too. Anything else is not known.
+fn platform(h: &HeaderMap) -> Option<&'static str> {
+    match h.get(PLATFORM) {
+        Some(word) => PLATFORMS.into_iter().find(|p| *word == *p),
+        None => h.get(header::USER_AGENT).filter(|a| **a == "infinity-switch-game").map(|_| "switch"),
+    }
+}
+
 /// A token for one server, for the signed-in launcher's player (consent first, when it is enforced).
 async fn token(State(s): State<Provider>, h: HeaderMap, Json(b): Json<TokenBody>) -> Response {
     let a = &s.accounts;
@@ -264,7 +277,7 @@ async fn token(State(s): State<Provider>, h: HeaderMap, Json(b): Json<TokenBody>
     }
     // Signed as the name it was asked by: a launcher or server that knows only the old name keeps seeing that one.
     let app = a.registry().app_of_cred(&who.name, &who.pin_hash);
-    let subject = Subject { sub: &who.key, uid: &uid, name: &who.name, aud: &b.aud, game: game.as_deref(), app: app.as_deref() };
+    let subject = Subject { sub: &who.key, uid: &uid, name: &who.name, aud: &b.aud, game: game.as_deref(), app: app.as_deref(), platform: platform(&h) };
     let token = s.issuer.issue(s.issuer.name_for_host(host(&h)), &subject, now / 1000);
     no_store(json!({"token": token, "name": who.name, "aud": b.aud, "expiresAt": now / 1000 + s.issuer.ttl_secs()}))
 }
