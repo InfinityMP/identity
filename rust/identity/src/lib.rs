@@ -16,6 +16,7 @@ pub mod apps;
 pub mod crossplay;
 pub mod db;
 pub mod discord;
+pub mod extras;
 pub mod first_apps;
 pub mod guessing;
 pub mod http;

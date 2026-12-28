@@ -476,7 +476,7 @@ pub struct App {
     pub developer_banned: bool,
     /// An operator knows who its developer is.
     pub developer_verified: bool,
-    /// Where players can get something of it ([`crate::crossplay`]): `pc`, `switch`; and how much waits for approval.
+    /// Where players can get something of it ([`crate::crossplay`], [`crate::extras`]): `pc`, `ps5`, `switch`; and how much waits for approval.
     pub platforms: Vec<String>,
     pub patches_waiting: u64,
     /// What players see of it once it is public: what an operator last looked at.
@@ -513,7 +513,8 @@ const APP: &str = concat!(
         OR EXISTS (SELECT 1 FROM network_operators o JOIN profiles p ON p.discord_id = o.discord WHERE p.uid = a.owner)),
     (SELECT string_agg(c.platform, ',' ORDER BY c.platform) FROM app_crossplay c WHERE c.app = a.id
          AND EXISTS (SELECT 1 FROM app_patches p WHERE p.app = c.app AND p.platform = c.platform AND p.state = 'approved')),
-    (SELECT COUNT(*) FROM app_patches p WHERE p.app = a.id AND p.state = 'waiting'), a.form, a.steamgriddb, a.authors, a.seen_more FROM apps a"
+    (SELECT COUNT(*) FROM app_patches p WHERE p.app = a.id AND p.state = 'waiting'), a.form, a.steamgriddb, a.authors, a.seen_more,
+    (SELECT x.platforms FROM app_extras x WHERE x.app = a.id) FROM apps a"
 );
 
 fn app_row(r: &Row) -> db::Result<App> {
@@ -549,7 +550,7 @@ fn app_row(r: &Row) -> db::Result<App> {
         seen_description: r.get(26)?,
         seen_image: r.get(27)?,
         developer_verified: r.get(28)?,
-        platforms: r.get::<Option<String>>(29)?.map(|c| c.split(',').map(String::from).collect()).unwrap_or_default(),
+        platforms: crate::extras::platforms(r.get(29)?, r.get(35)?),
         patches_waiting: n(30)?,
         form: r.get(31)?,
         steamgriddb: n(32)?,

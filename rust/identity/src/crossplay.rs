@@ -40,7 +40,7 @@ use crate::db::{self, params, Connection, OptionalExtension, Row, Transaction};
 use crate::http::{client_ip, error, too_many, Accounts};
 use crate::limits;
 use crate::registry::Registry;
-use crate::releases::{self, Source};
+use crate::releases;
 use crate::seal;
 
 /// The one console there is an app for.
@@ -49,6 +49,8 @@ pub const SWITCH: &str = "switch";
 pub const PC: &str = "pc";
 /// What the third list is called: what was approved and has no seal yet.
 const SEALS: &str = "seals";
+/// And the fourth: what else apps have ([`crate::extras`]).
+const EXTRAS: &str = "extras";
 /// The form of a patch's `patch.json` that the console's app knows.
 const FORMAT: u32 = 1;
 /// What the console's app takes: a link, a zip (as it is and unpacked), files in it, and the length of their names.
@@ -727,12 +729,7 @@ impl Registry {
         // Which repository it is stays known, whatever becomes of the release.
         self.apps_tx(|tx| {
             find(tx, id)?;
-            let of = releases::of(tx, id)?.filter(|s| !s.repo.is_empty() && number != 0 && (s.number == 0 || s.number == number));
-            let of = of.ok_or_else(|| no(409, "RELEASES_ELSEWHERE", "its developer names another repository by now"))?;
-            if !of.repo.eq_ignore_ascii_case(&repo) {
-                return Err(no(409, "RELEASES_ELSEWHERE", format!("GitHub calls the repository {repo} now, and not {}: save the new name on your app's page", of.repo)));
-            }
-            if of.number == 0 { releases::keep(tx, id, &Source { number, ..of }) } else { Ok(()) }
+            releases::is_theirs(tx, id, number, &repo)
         })?;
         self.apps_tx(|tx| {
             // By the rules for its developer, who said so once.
@@ -906,7 +903,7 @@ impl Registry {
     }
 
     /// The list for a platform ([`list`]).
-    fn crossplay_list(&self, platform: &str) -> Done<Vec<Value>> {
+    pub(crate) fn crossplay_list(&self, platform: &str) -> Done<Vec<Value>> {
         let (apps, on) = {
             let db = self.db.lock().unwrap();
             let mut apps = Vec::new();
@@ -1046,6 +1043,7 @@ pub fn router(accounts: Accounts, prefix: &str) -> Router {
         .route(&format!("{prefix}/builds/{PC}"), get(|s: State<Accounts>, c: ConnectInfo<SocketAddr>, h: HeaderMap| list(PC, s, c, h)))
         .route(&format!("{prefix}/builds/{PC}/:app/:file"), get(manifest))
         .route(&format!("{prefix}/{SEALS}"), get(|s: State<Accounts>, c: ConnectInfo<SocketAddr>, h: HeaderMap| list(SEALS, s, c, h)).post(seal_put))
+        .route(&format!("{prefix}/{EXTRAS}"), get(|s: State<Accounts>, c: ConnectInfo<SocketAddr>, h: HeaderMap| list(EXTRAS, s, c, h)))
         .route(&format!("{prefix}/crossplay/pictures/:file"), get(picture))
         .with_state(accounts)
 }
@@ -1057,7 +1055,7 @@ const LIST_MS: u64 = 30_000;
 pub(crate) type Kept = (u64, Bytes, String);
 
 /// `{"format": 1, "platform": "switch", "patches": [...]}`, with an `ETag`; for the PC it is `builds`, and of what has no seal
-/// yet, on any platform, `waiting`.
+/// yet, on any platform, `waiting`. What else apps have is `{"format": 1, "apps": [...]}`.
 async fn list(platform: &'static str, State(a): State<Accounts>, ConnectInfo(peer): ConnectInfo<SocketAddr>, h: HeaderMap) -> Result<Response, Response> {
     let now = a.now();
     a.limiter().lock().unwrap().take(&format!("read:{}", client_ip(peer, &h)), limits::READS_PER_IP, now).map_err(too_many)?;
@@ -1068,10 +1066,16 @@ async fn list(platform: &'static str, State(a): State<Accounts>, ConnectInfo(pee
         None => {
             let (changes, r) = (apps.changes(), a.registry().clone());
             // Off the threads that answer: a new picture is made on the way.
-            let made = tokio::task::spawn_blocking(move || if platform == SEALS { r.unsealed() } else { r.crossplay_list(platform) }).await;
+            let make = move || match platform {
+                SEALS => r.unsealed(),
+                EXTRAS => r.extras_list(),
+                _ => r.crossplay_list(platform),
+            };
+            let made = tokio::task::spawn_blocking(make).await;
             let patches = made.unwrap_or_else(|_| Err(no(500, "REGISTRY_ERROR", "that didn't work; try again")))?;
             let text = match platform {
                 SEALS => json!({"format": 1, "waiting": patches}),
+                EXTRAS => json!({"format": 1, "apps": patches}),
                 PC => json!({"format": 1, "platform": platform, "builds": patches}),
                 _ => json!({"format": 1, "platform": platform, "patches": patches}),
             };
@@ -1148,6 +1152,7 @@ mod tests {
     use super::*;
     use crate::apps::tests::{code, fields, png, sources, start, T};
     use crate::apps::Act as AppAct;
+    use crate::releases::Source;
 
     const GAME: &str = "0123456789ABCDEF";
 

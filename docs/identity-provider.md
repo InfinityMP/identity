@@ -398,7 +398,7 @@ a directory knows its official servers: `{"publicKey", "shared": true}` for a se
 `{"publicKey"}` for the key of one server that was there before the apps; for those
 approved also the name, description, picture, developer and whether they are verified, records server, source links, the names and addresses of such known servers,
 `authors` (`[{"name", "link"}]`, the developer if they named nobody), a game's `form` and `steamgriddb`,
-and `platforms`, where players can get something of it: `pc` ("Files for the PC") and `switch` ("Crossplay with a console").
+and `platforms`, where players can get something of it: `pc` ("Files for the PC"), `switch` ("Crossplay with a console") and `ps5` (the program in "Programs for a console, and tools"; tools give no platform).
 `GET /identity/v1/apps/<id>/image` is the picture.
 
 **What the site may do** is under `/identity/v1/site/*` (`identity::site` lists the calls), with a token of its own
@@ -417,7 +417,7 @@ of the sign-in: `GET site/api-keys/this` says whose it is. It does what its owne
 never an operator or a moderator, whoever made it, and every call that isn't about an app of theirs answers `403 ON_THE_SITE_ONLY`,
 also one that is added later and forgets about keys. Nor does it do, on purpose, what can't be taken back or would give players
 somebody else's files: delete an app, end an app key, give a public app another repository, send an `infinity.json` for a public app
-that has had a version, or give one a patch for a console that is signed with another key than its last one. The key of an operator has two things more: the games in `[games]`, and no limit to the number of its apps.
+that has had a version, give a public app another file or link for its players ("Programs for a console, and tools"), or give one a patch for a console that is signed with another key than its last one. The key of an operator has two things more: the games in `[games]`, and no limit to the number of its apps.
 
 One account has 10 at most, and 700 calls a minute with all of them together. One that nobody uses for a year is over, and so are all
 of them when the account goes or gets another Discord account. Its owner ends one on the site, without a new sign-in. What each did is
@@ -643,6 +643,46 @@ site, which asks GitHub first whether the release still has it, and keeps the en
 - It ignores a field that it doesn't know: more will come. The links to an app's source code are in `GET /identity/v1/apps`.
 - `withdrawn`, `paused` and `scope` mean the same as for a patch, and so do `picture`, the length of the texts and of the list, and the
   entries a reader doesn't know.
+
+## Programs for a console, and tools
+
+An app can have two things more, both from the releases of the repository that its developer named ("Files for the PC"):
+
+- **A program for a console** other than the Switch: `ps5` for now. It is a file for Windows (`.exe`), for Linux (`.AppImage`), or both, that the launcher downloads and runs on the
+  player's PC. Nothing goes from here to the console.
+- **Tools**, 12 at most: each a file of any type in a release, or a link that starts with `https://`. A tool has a name (60 characters), a text (300), and one of the pictures
+  `tool`, `phone`, `map`, `chart`, `controller`, `book`, `download`, `link`.
+
+**Its developer writes them once**: `POST site/apps/<id>/extras {"extras": {"crossplay": [{"platform": "ps5", "windows": "Blazer-PS5.exe", "linux": ""}], "tools": [{"id", "name", "about", "icon", "file" or "url"}]}}`,
+with a Discord sign-in made at that moment, or with an API key, which can't give a public app another file or link. What is left out stays, and an empty list ends it. One `*` in a file's name stands for the version. A tool without an `id` gets one from its name, which stays when the name changes.
+
+**The site looks** for those files (`GET site/extras` tells it which) and says what it found: `POST site/apps/<id>/extras/found {"number", "files": [{"wanted", "repo", "tag", "name", "size", "sha256"}]}`, all of them each time, so what
+isn't in it is gone. `wanted` is the name as the developer wrote it. It takes the newest release that has the file, whatever its tag, but no draft and no pre-release. So these files can be in releases of their own; then
+don't mark those as the latest, which is where the files for the PC come from. The rules for `number` and the repository's name are those of `releases/latest`, also for a list with nothing in it. With another repository, everything found is forgotten.
+
+**The list**: `GET /identity/v1/extras`, for anybody, with an `ETag` and good for a minute.
+
+```json
+{"format": 1, "apps": [
+  {"app": "starblazer",
+   "crossplay": [
+     {"platform": "switch"},
+     {"platform": "ps5", "files": [{"system": "windows-x64", "repo": "dev/starblazer", "tag": "ps5-v1.0.0", "name": "Blazer-PS5.exe", "size": 28311552, "sha256": "<of the file>"}]}],
+   "tools": [
+     {"id": "companion", "name": "Companion", "about": "The race on your phone.", "icon": "phone",
+      "file": {"repo": "dev/starblazer", "tag": "v0.3.0", "name": "companion-0.3.0.apk", "size": 9437184, "sha256": "<of the file>"}},
+     {"id": "track-map", "name": "Track map", "about": "Every track.", "icon": "map", "url": "https://maps.example.net/"}]}
+]}
+```
+
+- Only public apps that have something to say are there. One that is paused or banned is left out, and so is a file that is in no release.
+- `switch` is there exactly while `crossplay/switch` has an `ok` entry of the app. The patch itself is there.
+- A file is at `https://github.com/<repo>/releases/download/<tag>/<name>`. A reader runs a console's program only with exactly this `size` and `sha256`; one for which GitHub tells no hash isn't listed.
+  A tool's file has a `sha256` when GitHub tells one, and is refused if it is another; nothing else vouches for a tool.
+- A reader skips a platform or a system that it doesn't know, ignores fields it doesn't know, and shows the first picture for one it doesn't know: more will come. The list may grow to 4 MB.
+
+**Nobody approves these**, and they have no seal. So on a network where an operator approves versions, only developers whom an operator verified can add them (`403 NOT_VERIFIED`), and they are off the list when that is taken back. An operator can change them like the app's other fields,
+and pausing the app takes them off the list. Its history says what was named and which file, by its hash, was found when.
 
 ## Without approvals
 
