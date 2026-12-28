@@ -1395,7 +1395,7 @@ async fn a_launcher_reads_what_else_an_app_has() {
     assert_eq!(list().await, json!({"format": 1, "apps": []}));
 
     let body = json!({"extras": {"crossplay": [{"platform": "ps5", "windows": "Blazer-PS5.exe"}],
-        "tools": [{"name": "Track map", "about": "Every track.", "icon": "map", "url": "https://maps.example.net/"}, {"name": "Companion", "about": "For the phone.", "icon": "phone", "file": "companion-*.apk"}]}});
+        "tools": [{"name": "Track map", "about": "Every track.", "icon": "map", "url": "https://maps.example.net/"}, {"name": "Companion", "about": "For the phone.", "icon": "phone", "file": "companion-*.apk", "program": false}]}});
     assert_eq!(t.site_alone(DEV, "apps/starblazer/extras", body.clone()).await.code(), "SIGN_IN_AGAIN");
     assert_eq!(t.site(PLAYER, "apps/starblazer/extras", body.clone()).await.code(), "APP_NOT_FOUND");
     t.site(DEV, "apps/starblazer/extras", body).await.ok();
@@ -1417,7 +1417,9 @@ async fn a_launcher_reads_what_else_an_app_has() {
     let of = |name: &str| json!({"repo": "dev/blazer", "tag": "ps5-v1.0.0", "name": name, "size": 9});
     let mut program = of("Blazer-PS5.exe");
     (program["system"], program["sha256"]) = (json!("windows-x64"), json!("a".repeat(64)));
-    let companion = json!({"id": "companion", "name": "Companion", "about": "For the phone.", "icon": "phone", "file": of("companion-1.0.0.apk")});
+    let mut apk = of("companion-1.0.0.apk");
+    apk["program"] = json!(false);
+    let companion = json!({"id": "companion", "name": "Companion", "about": "For the phone.", "icon": "phone", "file": apk});
     let whole = json!({"format": 1, "apps": [{"app": "starblazer", "crossplay": [{"platform": "ps5", "files": [program]}], "tools": [map, companion]}]});
     assert_eq!(list().await, whole);
     assert_eq!(t.get("apps", "").await.ok()["apps"][0]["platforms"], json!(["ps5"]));

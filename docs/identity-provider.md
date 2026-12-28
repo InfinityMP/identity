@@ -651,9 +651,9 @@ An app can have two things more, both from the releases of the repository that i
 - **A program for a console** other than the Switch: `ps5` for now. It is a file for Windows (`.exe`), for Linux (`.AppImage`), or both, that the launcher downloads and runs on the
   player's PC. Nothing goes from here to the console.
 - **Tools**, 12 at most: each a file of any type in a release, or a link that starts with `https://`. A tool has a name (60 characters), a text (300), and one of the pictures
-  `tool`, `phone`, `map`, `chart`, `controller`, `book`, `download`, `link`.
+  `tool`, `phone`, `map`, `chart`, `controller`, `book`, `download`, `link`. For a file its developer says whether it is a program (`program`): an `.exe`, an `.AppImage`, or a `.zip` with one of them in it.
 
-**Its developer writes them once**: `POST site/apps/<id>/extras {"extras": {"crossplay": [{"platform": "ps5", "windows": "Blazer-PS5.exe", "linux": ""}], "tools": [{"id", "name", "about", "icon", "file" or "url"}]}}`,
+**Its developer writes them once**: `POST site/apps/<id>/extras {"extras": {"crossplay": [{"platform": "ps5", "windows": "Blazer-PS5.exe", "linux": ""}], "tools": [{"id", "name", "about", "icon", "file" and "program", or "url"}]}}`,
 with a Discord sign-in made at that moment, or with an API key, which can't give a public app another file or link. What is left out stays, and an empty list ends it. One `*` in a file's name stands for the version. A tool without an `id` gets one from its name, which stays when the name changes.
 
 **The site looks** for those files (`GET site/extras` tells it which) and says what it found: `POST site/apps/<id>/extras/found {"number", "files": [{"wanted", "repo", "tag", "name", "size", "sha256"}]}`, all of them each time, so what
@@ -670,7 +670,7 @@ don't mark those as the latest, which is where the files for the PC come from. T
      {"platform": "ps5", "files": [{"system": "windows-x64", "repo": "dev/starblazer", "tag": "ps5-v1.0.0", "name": "Blazer-PS5.exe", "size": 28311552, "sha256": "<of the file>"}]}],
    "tools": [
      {"id": "companion", "name": "Companion", "about": "The race on your phone.", "icon": "phone",
-      "file": {"repo": "dev/starblazer", "tag": "v0.3.0", "name": "companion-0.3.0.apk", "size": 9437184, "sha256": "<of the file>"}},
+      "file": {"repo": "dev/starblazer", "tag": "v0.3.0", "name": "companion-0.3.0.apk", "size": 9437184, "program": false, "sha256": "<of the file>"}},
      {"id": "track-map", "name": "Track map", "about": "Every track.", "icon": "map", "url": "https://maps.example.net/"}]}
 ]}
 ```
@@ -678,7 +678,7 @@ don't mark those as the latest, which is where the files for the PC come from. T
 - Only public apps that have something to say are there. One that is paused or banned is left out, and so is a file that is in no release.
 - `switch` is there exactly while `crossplay/switch` has an `ok` entry of the app. The patch itself is there.
 - A file is at `https://github.com/<repo>/releases/download/<tag>/<name>`. A reader runs a console's program only with exactly this `size` and `sha256`; one for which GitHub tells no hash isn't listed.
-  A tool's file has a `sha256` when GitHub tells one, and is refused if it is another; nothing else vouches for a tool.
+  A tool is opened as its developer listed it, and nothing vouches for it: its file has a `sha256` when GitHub tells one. With `program` a reader unpacks a zip and starts the `.exe` or `.AppImage` it finds; without, it downloads the file and shows its folder.
 - A reader skips a platform or a system that it doesn't know, ignores fields it doesn't know, and shows the first picture for one it doesn't know: more will come. The list may grow to 4 MB.
 
 **Nobody approves these**, and they have no seal. So on a network where an operator approves versions, only developers whom an operator verified can add them (`403 NOT_VERIFIED`), and they are off the list when that is taken back. An operator can change them like the app's other fields,

@@ -25,6 +25,8 @@ use crate::releases;
 pub const CONSOLES: [&str; 1] = ["ps5"];
 /// The pictures a tool can have: the site and the launcher draw them.
 pub const ICONS: [&str; 8] = ["tool", "phone", "map", "chart", "controller", "book", "download", "link"];
+/// What a tool that is a program can be: a file the launcher starts, or a zip in which it finds one.
+const PROGRAMS: [&str; 3] = [".exe", ".appimage", ".zip"];
 const MAX_TOOLS: usize = 12;
 const MAX_TOOL_NAME: usize = 60;
 const MAX_ABOUT: usize = 300;
@@ -57,6 +59,10 @@ pub struct Tool {
     /// The name of a file in a release, where one `*` stands for the version.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub file: String,
+    /// Whether the file is a program, which its developer has to say: the launcher starts it, or what it finds in the zip. Any other file
+    /// it only downloads, and shows its folder. None for a link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<bool>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
 }
@@ -170,6 +176,14 @@ impl Tool {
         }
         if !self.file.is_empty() {
             checked_name(&self.file)?;
+            let Some(program) = self.program else {
+                return invalid(format!("{}: say whether its file is a program that the launcher starts (\"program\": true) or not (false)", self.name));
+            };
+            if program && !PROGRAMS.iter().any(|end| self.file.to_ascii_lowercase().ends_with(end)) {
+                return invalid(format!("{}: a program is an .exe, an .AppImage, or a .zip with one of them in it", self.name));
+            }
+        } else if self.program.take() == Some(true) {
+            return invalid(format!("{}: a link is no program", self.name));
         }
         let good = |id: &str| id.len() <= MAX_TOOL_ID && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if !good(&self.id) {
@@ -408,7 +422,7 @@ fn tool(t: &Tool, found: &[Found]) -> Option<Value> {
         v["url"] = json!(t.url);
     } else {
         let f = found.iter().find(|f| f.wanted == t.file)?;
-        v["file"] = json!({"repo": f.repo, "tag": f.tag, "name": f.name, "size": f.size});
+        v["file"] = json!({"repo": f.repo, "tag": f.tag, "name": f.name, "size": f.size, "program": t.program == Some(true)});
         if !f.sha256.is_empty() {
             v["file"]["sha256"] = json!(f.sha256);
         }
@@ -451,7 +465,7 @@ mod tests {
     }
 
     fn tool_of(name: &str, file: &str, url: &str) -> Tool {
-        Tool { name: name.into(), about: "What it does.".into(), file: file.into(), url: url.into(), ..Tool::default() }
+        Tool { name: name.into(), about: "What it does.".into(), file: file.into(), program: (!file.is_empty()).then_some(false), url: url.into(), ..Tool::default() }
     }
 
     fn tools(all: &[Tool]) -> Change {
@@ -544,7 +558,7 @@ mod tests {
         assert_eq!(t.list()[0]["tools"][0]["file"]["sha256"], "c".repeat(64));
         t.find(&[found("companion-*.apk", "companion-1.2.0.apk", "")]).unwrap();
         assert_eq!(t.list()[0]["tools"][0], json!({"id": "companion-app", "name": "Companion App", "about": "What it does.", "icon": "tool",
-            "file": {"repo": "dev/starblazer", "tag": "ps5-v1.0.0", "name": "companion-1.2.0.apk", "size": 9}}));
+            "file": {"repo": "dev/starblazer", "tag": "ps5-v1.0.0", "name": "companion-1.2.0.apk", "size": 9, "program": false}}));
         assert_eq!((t.list()[0]["tools"][1]["url"].as_str(), t.list()[0]["tools"][2]["id"].as_str()), (Some("https://maps.example.net/x"), Some("track-map-2")));
         assert!(t.platforms().is_empty(), "no platform");
         // Its id stays when it gets another name, and what was found stays found.
@@ -565,6 +579,9 @@ mod tests {
             vec![Tool { about: "x".repeat(301), ..good.clone() }],
             vec![Tool { name: "x".repeat(61), ..good.clone() }],
             vec![Tool { icon: "skull".into(), ..good.clone() }],
+            vec![Tool { program: None, ..good.clone() }],
+            vec![Tool { program: Some(true), file: "map.apk".into(), ..good.clone() }],
+            vec![Tool { program: Some(true), ..tool_of("Map", "", "https://maps.example.net") }],
             vec![Tool { id: "Map 1".into(), ..good.clone() }],
             vec![Tool { file: "a*b*.zip".into(), ..good.clone() }],
             vec![Tool { file: "../map.zip".into(), ..good.clone() }],
@@ -574,6 +591,12 @@ mod tests {
             assert_eq!(code(t.say(tools(&wrong))), "EXTRAS_INVALID", "{wrong:?}");
         }
         assert_eq!(code(t.say(tools(&[tool_of("Map", "", "http://maps.example.net")]))), "APP_INVALID");
+        // A program is one, or a zip with one in it.
+        for file in ["Map.exe", "Map-*.AppImage", "map.zip"] {
+            t.say(tools(&[Tool { program: Some(true), ..tool_of("Map", file, "") }])).unwrap();
+        }
+        t.find(&[found("map.zip", "map.zip", "a")]).unwrap();
+        assert_eq!(t.list()[0]["tools"][0]["file"]["program"], true);
         assert_eq!(code(t.say(tools(&[tool_of("Official map", "map.zip", "")]))), "APP_NAME_OURS");
         for (platform, windows) in [("switch", "a.exe"), ("ps5", "a.zip")] {
             let mut c = ps5(windows, "");
