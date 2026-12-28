@@ -268,9 +268,7 @@ pub(crate) const CROSSPLAY: &str = "
     CREATE TABLE IF NOT EXISTS app_extras (       -- its programs for a console and its tools
         app       TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
         said      TEXT NOT NULL,                  -- JSON: what its developer wrote
-        found     TEXT NOT NULL,                  -- JSON: what the site found of it in the releases
-        looked    INTEGER NOT NULL,               -- when the site last looked; 0: not yet
-        platforms TEXT NOT NULL                   -- the consoles whose program was found, with commas
+        platforms TEXT NOT NULL                   -- the consoles it has a program for, with commas
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS app_icons (        -- its picture as the console gets it
         app    TEXT PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,

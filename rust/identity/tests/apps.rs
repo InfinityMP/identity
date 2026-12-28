@@ -1381,7 +1381,7 @@ async fn the_site_brings_the_latest_release() {
     assert_eq!(t.get("site/releases", SITE_TOKEN).await.ok()["releases"][0]["tag"], "v0.3.0");
 }
 
-/// Programs for a console and tools: the developer writes them, the site looks, and the launcher reads.
+/// Programs for a console and tools: the developer writes them, and the launcher reads them.
 #[tokio::test]
 async fn a_launcher_reads_what_else_an_app_has() {
     let mut all = apps();
@@ -1393,49 +1393,36 @@ async fn a_launcher_reads_what_else_an_app_has() {
     t.site(DEV, "apps/starblazer/releases", json!({"source": {"repo": "dev/blazer", "number": 7}})).await.ok();
     let list = async || t.get("extras", "").await.ok();
     assert_eq!(list().await, json!({"format": 1, "apps": []}));
+    let before = t.get("crossplay/switch", "").await.ok();
 
-    let body = json!({"extras": {"crossplay": [{"platform": "ps5", "windows": "Blazer-PS5.exe"}],
-        "tools": [{"name": "Track map", "about": "Every track.", "icon": "map", "url": "https://maps.example.net/"}, {"name": "Companion", "about": "For the phone.", "icon": "phone", "file": "companion-*.apk", "program": false}]}});
+    let body = json!({"extras": {"crossplay": [{"platform": "ps5", "windows": "Blazer-PS5"}],
+        "tools": [{"name": "Track map", "about": "Every track.", "icon": "map", "url": "https://maps.example.net/"}, {"name": "Companion", "about": "For the phone.", "icon": "phone", "file": "companion"},
+            {"name": "Editor", "about": "Makes levels.", "windows": "editor-win", "linux": "editor-linux"}]}});
     assert_eq!(t.site_alone(DEV, "apps/starblazer/extras", body.clone()).await.code(), "SIGN_IN_AGAIN");
     assert_eq!(t.site(PLAYER, "apps/starblazer/extras", body.clone()).await.code(), "APP_NOT_FOUND");
     t.site(DEV, "apps/starblazer/extras", body).await.ok();
+    let file = |system: &str, name: &str| json!({"system": system, "repo": "dev/blazer", "name": name});
     let map = json!({"id": "track-map", "name": "Track map", "about": "Every track.", "icon": "map", "url": "https://maps.example.net/"});
-    assert_eq!(list().await["apps"], json!([{"app": "starblazer", "crossplay": [], "tools": [map]}]), "what was found nowhere yet isn't there");
-
-    // The site alone says what it found.
-    let key = t.api_key(DEV, "CI").await;
-    assert_eq!(t.get("site/extras", "").await.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(t.program(&key, DEV, "GET", "extras", json!({})).await.code(), "ON_THE_SITE_ONLY");
-    let look = t.get("site/extras", SITE_TOKEN).await.ok();
-    assert_eq!(look, json!({"extras": [{"app": "starblazer", "repo": "dev/blazer", "number": 7, "wanted": ["Blazer-PS5.exe", "companion-*.apk"], "looked": 0}]}));
-    let file = |wanted: &str, name: &str, hash: &str| json!({"wanted": wanted, "repo": "dev/blazer", "tag": "ps5-v1.0.0", "name": name, "size": 9, "sha256": hash});
-    let found = json!({"number": 7, "files": [file("Blazer-PS5.exe", "Blazer-PS5.exe", &"a".repeat(64)), file("companion-*.apk", "companion-1.0.0.apk", "")]});
-    let tell = async |token: &str| t.post("site/apps/starblazer/extras/found", token, found.clone()).await;
-    assert_eq!(tell(STATS_TOKEN).await.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(t.program(&key, DEV, "POST", "apps/starblazer/extras/found", found.clone()).await.status.as_u16() / 100, 4);
-    assert_eq!((tell(SITE_TOKEN).await.ok(), tell(SITE_TOKEN).await.ok()), (json!({"changed": true}), json!({"changed": false})));
-    let of = |name: &str| json!({"repo": "dev/blazer", "tag": "ps5-v1.0.0", "name": name, "size": 9});
-    let mut program = of("Blazer-PS5.exe");
-    (program["system"], program["sha256"]) = (json!("windows-x64"), json!("a".repeat(64)));
-    let mut apk = of("companion-1.0.0.apk");
-    apk["program"] = json!(false);
-    let companion = json!({"id": "companion", "name": "Companion", "about": "For the phone.", "icon": "phone", "file": apk});
-    let whole = json!({"format": 1, "apps": [{"app": "starblazer", "crossplay": [{"platform": "ps5", "files": [program]}], "tools": [map, companion]}]});
+    let companion = json!({"id": "companion", "name": "Companion", "about": "For the phone.", "icon": "phone", "file": {"repo": "dev/blazer", "name": "companion"}});
+    let editor = json!({"id": "editor", "name": "Editor", "about": "Makes levels.", "icon": "tool", "files": [file("windows-x64", "editor-win"), file("linux-x64", "editor-linux")]});
+    let whole = json!({"format": 1, "apps": [{"app": "starblazer", "crossplay": [{"platform": "ps5", "files": [file("windows-x64", "Blazer-PS5")]}], "tools": [map, companion, editor]}]});
     assert_eq!(list().await, whole);
     assert_eq!(t.get("apps", "").await.ok()["apps"][0]["platforms"], json!(["ps5"]));
     // The Switch app's list hears nothing of it. With a patch the app is on both.
-    assert_eq!(t.get("crossplay/switch", "").await.ok(), json!({"format": 1, "platform": "switch", "patches": []}));
+    assert_eq!(t.get("crossplay/switch", "").await.ok(), before);
     t.site(DEV, "apps/starblazer/patches", json!({"platform": "switch", "patch": patch("0.3.0")})).await.ok();
+    let on_switch = t.get("crossplay/switch", "").await.ok();
     assert_eq!(list().await["apps"][0]["crossplay"][0], json!({"platform": "switch"}));
     assert_eq!(t.get("apps", "").await.ok()["apps"][0]["platforms"], json!(["ps5", "switch"]));
-    // Its developer's page and their programs read what was written and what was found.
+    // Its developer's page and their programs read what was written.
+    let key = t.api_key(DEV, "CI").await;
     let page = t.program(&key, DEV, "GET", "apps/starblazer", json!({})).await.ok();
-    assert_eq!((page["extras"]["tools"][1]["file"].as_str(), page["extras"]["found"].as_array().unwrap().len()), (Some("companion-*.apk"), 2));
+    assert_eq!((page["extras"]["tools"][1]["file"].as_str(), page["extras"]["crossplay"][0]["windows"].as_str()), (Some("companion"), Some("Blazer-PS5")));
     // What is left out stays, and an empty list ends it.
     t.program(&key, DEV, "POST", "apps/starblazer/extras", json!({"extras": {"tools": []}})).await.ok();
     assert_eq!((&list().await["apps"][0]["tools"], list().await["apps"][0]["crossplay"].as_array().unwrap().len()), (&json!([]), 2));
+    assert_eq!(t.get("crossplay/switch", "").await.ok(), on_switch);
 }
-
 /// Files for the PC take the same way, from the form to the launcher's list.
 #[tokio::test]
 async fn a_launcher_reads_the_files_that_were_approved() {
@@ -1676,7 +1663,7 @@ async fn what_players_have_is_not_a_key_s_to_point_elsewhere() {
     assert_eq!(go("apps/starblazer/releases", from("dev/other", 6, "a.zip")).await.code(), "ON_THE_SITE_ONLY");
     t.site(DEV, "apps/starblazer/releases", from("dev/first", 5, "a.zip")).await.ok();
     // What the site does by itself is no program's either.
-    for path in ["releases", "extras", "builds", "apps/starblazer/manifest"] {
+    for path in ["releases", "builds", "apps/starblazer/manifest"] {
         assert_eq!(t.program(&key, DEV, "GET", path, json!({})).await.code(), "ON_THE_SITE_ONLY", "{path}");
     }
     assert!(t.site_get(DEV, "apps/starblazer").await.ok()["manifest"].is_null());

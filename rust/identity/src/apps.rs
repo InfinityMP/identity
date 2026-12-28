@@ -514,7 +514,7 @@ const APP: &str = concat!(
     (SELECT string_agg(c.platform, ',' ORDER BY c.platform) FROM app_crossplay c WHERE c.app = a.id
          AND EXISTS (SELECT 1 FROM app_patches p WHERE p.app = c.app AND p.platform = c.platform AND p.state = 'approved')),
     (SELECT COUNT(*) FROM app_patches p WHERE p.app = a.id AND p.state = 'waiting'), a.form, a.steamgriddb, a.authors, a.seen_more,
-    (SELECT x.platforms FROM app_extras x WHERE x.app = a.id) FROM apps a"
+    (SELECT x.platforms FROM app_extras x JOIN app_releases l ON l.app = x.app AND l.repo <> '' WHERE x.app = a.id) FROM apps a"
 );
 
 fn app_row(r: &Row) -> db::Result<App> {

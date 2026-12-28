@@ -91,17 +91,6 @@ pub(crate) fn keep(tx: &Transaction, app: &str, s: &Source) -> Done<()> {
     Ok(())
 }
 
-/// The site read something in the releases of the repository `number`, which GitHub calls `repo` now: it is the one that the app's
-/// developer named, by its very name. Nobody is asked here, so one that got another name since, they name again. Its number stays known.
-pub(crate) fn is_theirs(tx: &Transaction, app: &str, number: u64, repo: &str) -> Done<()> {
-    let of = of(tx, app)?.filter(|s| !s.repo.is_empty() && number != 0 && (s.number == 0 || s.number == number));
-    let of = of.ok_or_else(|| no(409, "RELEASES_ELSEWHERE", "its developer names another repository by now"))?;
-    if !of.repo.eq_ignore_ascii_case(repo) {
-        return Err(no(409, "RELEASES_ELSEWHERE", format!("GitHub calls the repository {repo} now, and not {}: save the new name on your app's page", of.repo)));
-    }
-    if of.number == 0 { keep(tx, app, &Source { number, ..of }) } else { Ok(()) }
-}
-
 /// Whether players had a version for the PC, also one that was withdrawn since.
 fn had_version(tx: &Transaction, app: &str) -> Done<bool> {
     let had = "SELECT EXISTS (SELECT 1 FROM app_patches WHERE app = ?1 AND platform = ?2 AND approved IS NOT NULL)";
@@ -125,13 +114,10 @@ impl Registry {
         }
         // Their launchers bring players the next version by themselves, wherever it is from.
         let same = if was.number == 0 { was.repo.eq_ignore_ascii_case(&s.repo) } else { was.number == s.number };
-        if app.public.is_some() && !same && (!was.repo.is_empty() || had_version(tx, &app.id)?) {
+        if app.public.is_some() && !same && (!was.repo.is_empty() || had_version(tx, &app.id)? || extras::has_files(tx, &app.id)?) {
             by.in_person("give a public app another repository")?;
         }
         keep(tx, &app.id, &s)?;
-        if !same {
-            extras::forget(tx, &app.id)?;
-        }
         if s.repo.is_empty() { note(tx, app, by, "releases not looked at any more", "", now) } else { note(tx, app, by, "releases named", &s.told(), now) }
     }
 

@@ -29,8 +29,7 @@
 //!   the site to look for the latest, and `POST apps/<id>/releases/latest`: what it found. Nobody in particular does these two, so they
 //!   are without a `discordId`.
 //! - `POST apps/<id>/manifest`: an `infinity.json` for releases that have none, and `GET`, for the site itself.
-//! - `POST apps/<id>/extras`: its programs for a console and its tools ([`crate::extras`]). `GET extras`: every app with a file to look
-//!   for, and `POST apps/<id>/extras/found`: what the site found, both for the site itself.
+//! - `POST apps/<id>/extras`: its programs for a console and its tools ([`crate::extras`]).
 //! - `GET builds`, `GET builds/<app>/<SHA-256>.json`: every app with an approved version for the PC, now or before, and its
 //!   `infinity.json`. About nobody, so without a `discordId`.
 //! - `POST appeals`, `POST appeals/<id>`, `GET review`, `POST developers`: appeals and moderation, and who is verified.
@@ -93,8 +92,6 @@ pub fn router(accounts: Accounts, prefix: &str) -> Router {
         .route(&s("apps/:id/releases"), post(releases_set))
         .route(&s("apps/:id/extras"), post(extras_set))
         .route(&s("releases"), get(releases_followed))
-        .route(&s("extras"), get(extras_followed))
-        .route(&s("apps/:id/extras/found"), post(extras_found))
         .route(&s("builds"), get(builds))
         .route(&s("builds/:app/:file"), get(manifest))
         .route(&s("test/:code"), get(test_shown).post(test_join))
@@ -685,7 +682,7 @@ async fn make(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<MakeBody>) 
 /// "testers": [{"name", "added"}], "most", "testCode", "history", "appeals", "patches", "platformsOn", "releases", "signedElsewhere",
 /// "releasedElsewhere", "gameElsewhere"}`; keys and test link for its developer and operators alone, and `signedElsewhere`, the apps of others with a
 /// patch by the same signer, `releasedElsewhere`, with files of the same repository, and `gameElsewhere`, for the same game, for whoever looks after it.
-/// `extras`: `{"crossplay", "tools", "found", "looked"}`. A program reads its developer's apps alone. `manifest`: when an `infinity.json` for releases without one was sent, and its SHA-256.
+/// `extras`: `{"crossplay", "tools"}`. A program reads its developer's apps alone. `manifest`: when an `infinity.json` for releases without one was sent, and its SHA-256.
 async fn whole(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Query(q): Query<WhoQuery>) -> Answer {
     let person = asks(&a, &h, &q.discord_id).await?.is_none();
     let (r, apps) = (a.registry(), apps_of(&a));
@@ -1004,32 +1001,6 @@ async fn extras_set(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<Stri
     a.registry().set_extras(&id, b.extras, &by, a.now() / 1000)?;
     apps_of(&a).changed();
     Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-/// `{"extras": [{"app", "repo", "number", "wanted", "looked"}]}`.
-async fn extras_followed(State(a): State<Accounts>, h: HeaderMap) -> Answer {
-    no_program(&a, &h)?;
-    Ok(no_store(json!({"extras": a.registry().extras_followed()?})))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FoundBody {
-    /// The repository's on GitHub, by which the site asked.
-    number: u64,
-    /// Everything that it found.
-    files: Vec<extras::Found>,
-}
-
-/// `{"changed"}`: whether anything is another than before.
-async fn extras_found(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, Json(b): Json<FoundBody>) -> Answer {
-    no_program(&a, &h)?;
-    let changed = a.registry().extras_found(&id, b.number, b.files, a.now() / 1000)?;
-    if changed {
-        apps_of(&a).changed();
-        eprintln!("identity: app {id}: other files for its consoles and tools");
-    }
-    Ok(no_store(json!({"changed": changed})))
 }
 
 /// `{"builds": [{"app", "repo", "files"}]}`, in the order of the launcher's list.

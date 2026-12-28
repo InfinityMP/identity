@@ -4,19 +4,19 @@
 //! What an app has besides its files for the PC and its patches for a console:
 //!
 //! - **a program for another console** ([`CONSOLES`]): a file in the app's own releases on GitHub that the launcher downloads and runs on the
-//!   player's PC. Nothing of it goes to the console from here. Unlike a patch it has no version of its own: it is the newest there is;
-//! - **tools**: a file in those releases too, or a link, such as an app for a phone or a map.
+//!   player's PC. Nothing of it goes to the console from here;
+//! - **tools**: a program for the PC, another file, or a link, such as an app for a phone or a map.
 //!
-//! Its developer writes the names of the files once ([`Registry::set_extras`]). The network's site looks in the releases and says what it
-//! found ([`Registry::extras_found`]), and the launcher reads both in one list (`GET /identity/v1/extras`).
+//! Its developer writes the names of the files once ([`Registry::set_extras`]), and the launcher reads them all in one list
+//! (`GET /identity/v1/extras`). It takes each from the repository's latest release, so nobody looks for them here.
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::apps::{app_where, App, find, link, no, note, owned, plain_name, sounds_like_ours, Actor, Done, Role};
-use crate::crossplay::{github_name, github_repo, is_hash, SWITCH};
+use crate::apps::{app_where, link, no, note, owned, plain_name, sounds_like_ours, Actor, App, Done, Role};
+use crate::crossplay::{github_name, SWITCH};
 use crate::db::{params, Connection, OptionalExtension, Transaction};
 use crate::registry::{clean_text, Registry};
 use crate::releases;
@@ -25,18 +25,15 @@ use crate::releases;
 pub const CONSOLES: [&str; 1] = ["ps5"];
 /// The pictures a tool can have: the site and the launcher draw them.
 pub const ICONS: [&str; 8] = ["tool", "phone", "map", "chart", "controller", "book", "download", "link"];
-/// What a tool that is a program can be: a file the launcher starts, or a zip in which it finds one.
-const PROGRAMS: [&str; 3] = [".exe", ".appimage", ".zip"];
 const MAX_TOOLS: usize = 12;
 const MAX_TOOL_NAME: usize = 60;
 const MAX_ABOUT: usize = 300;
 const MAX_URL: usize = 300;
 const MAX_TOOL_ID: usize = 40;
-/// A tag of GitHub's has no other limit that matters here.
-const MAX_TAG: usize = 100;
-const MAX_SIZE: u64 = 4 << 30;
+const MIN_FILE: usize = 3;
+const MAX_FILE: usize = 150;
 
-/// The program for a console, by the names of its files: one `*` stands for the version. Empty: there is none for that system.
+/// The program for a console, by the names of its files. Empty: there is none for that system.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Program {
@@ -46,7 +43,7 @@ pub struct Program {
     pub linux: String,
 }
 
-/// Exactly one of `file` and `url`.
+/// One of three: a program (`windows`, `linux` or both), another file (`file`), or a link (`url`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tool {
@@ -56,13 +53,13 @@ pub struct Tool {
     pub about: String,
     /// One of [`ICONS`]; empty: the first.
     pub icon: String,
-    /// The name of a file in a release, where one `*` stands for the version.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub windows: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub linux: String,
+    /// For any system: the launcher only downloads it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub file: String,
-    /// Whether the file is a program, which its developer has to say: the launcher starts it, or what it finds in the zip. Any other file
-    /// it only downloads, and shows its folder. None for a link.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub program: Option<bool>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
 }
@@ -83,21 +80,6 @@ pub struct Change {
     pub tools: Option<Vec<Tool>>,
 }
 
-/// A file as the site read it in a release.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Found {
-    /// The name its developer wrote.
-    pub wanted: String,
-    pub repo: String,
-    pub tag: String,
-    pub name: String,
-    pub size: u64,
-    /// Empty: GitHub tells none, as of files from before the middle of 2025.
-    #[serde(default)]
-    pub sha256: String,
-}
-
 fn invalid<T>(why: impl Into<String>) -> Done<T> {
     Err(no(400, "EXTRAS_INVALID", why))
 }
@@ -107,47 +89,43 @@ fn or_none(told: Vec<String>) -> String {
     if told.is_empty() { "none".into() } else { told.join("; ") }
 }
 
-/// The name of a file, as a developer writes it.
-fn checked_name(name: &str) -> Done<()> {
-    if name.matches('*').count() <= 1 && github_name(&name.replace('*', "1.0.0"), 150) {
-        return Ok(());
-    }
-    let shown: String = name.chars().take(80).collect();
-    invalid(format!("{shown} isn't the name of a file in a release: letters, digits, dots, hyphens and underscores, and at most one * for the version"))
+/// Whether something like `1.2.3` is in it.
+fn has_version(name: &str) -> bool {
+    name.split(|c: char| !c.is_ascii_digit() && c != '.').any(|run| run.split('.').filter(|n| !n.is_empty()).count() >= 3)
 }
 
-/// Whether `name` is what `wanted` says.
-fn is_called(wanted: &str, name: &str) -> bool {
-    match wanted.split_once('*') {
-        None => wanted == name,
-        Some((before, after)) => name.len() > before.len() + after.len() && name.starts_with(before) && name.ends_with(after),
+/// What a developer writes of a file's name: the launcher takes the file of the latest release whose name has it.
+fn checked_name(name: &str) -> Done<()> {
+    let shown: String = name.chars().take(80).collect();
+    if name.len() < MIN_FILE || !github_name(name, MAX_FILE) {
+        return invalid(format!("{shown} isn't the name of a file in a release: {MIN_FILE} or more letters, digits, dots, hyphens and underscores"));
     }
+    if has_version(name) {
+        return invalid(format!("{shown}: leave the version out, or nobody finds the file in your next release. Write the part of its name that stays the same"));
+    }
+    Ok(())
+}
+
+/// The files for each system, as the launcher calls that.
+fn by_system<'a>(windows: &'a str, linux: &'a str) -> impl Iterator<Item = (&'static str, &'a str)> {
+    [("windows-x64", windows), ("linux-x64", linux)].into_iter().filter(|(_, name)| !name.is_empty())
+}
+
+fn told(windows: &str, linux: &str) -> String {
+    by_system(windows, linux).map(|(system, name)| format!("{name} for {system}")).collect::<Vec<_>>().join(", ")
+}
+
+fn files(windows: &str, linux: &str, repo: &str) -> Vec<Value> {
+    by_system(windows, linux).map(|(system, name)| json!({"system": system, "repo": repo, "name": name})).collect()
 }
 
 impl Program {
-    fn files(&self) -> [(&'static str, &String); 2] {
-        [("windows-x64", &self.windows), ("linux-x64", &self.linux)]
-    }
-
     fn checked(self) -> Done<Program> {
         if !CONSOLES.contains(&self.platform.as_str()) {
             return invalid(format!("platform is one of {}. The Switch has patches of its own", CONSOLES.join(", ")));
         }
-        for (name, end, what) in [(&self.windows, ".exe", "Windows is an .exe"), (&self.linux, ".appimage", "Linux is an .AppImage")] {
-            if name.is_empty() {
-                continue;
-            }
-            checked_name(name)?;
-            if !name.to_ascii_lowercase().ends_with(end) {
-                return invalid(format!("{name}: the file for {what}, which the launcher starts as it is"));
-            }
-        }
+        by_system(&self.windows, &self.linux).try_for_each(|(_, name)| checked_name(name))?;
         Ok(self)
-    }
-
-    fn told(&self) -> String {
-        let files: Vec<String> = self.files().iter().filter(|(_, n)| !n.is_empty()).map(|(system, n)| format!("{n} for {system}")).collect();
-        format!("{}: {}", self.platform, files.join(", "))
     }
 }
 
@@ -171,28 +149,38 @@ impl Tool {
             return invalid(format!("icon is one of {}", ICONS.join(", ")));
         }
         self.url = link(&self.url, &format!("{}: its address", self.name), MAX_URL)?;
-        if self.file.is_empty() == self.url.is_empty() {
-            return invalid(format!("{}: either the name of a file in your releases, or a link", self.name));
+        let program = !self.windows.is_empty() || !self.linux.is_empty();
+        if [program, !self.file.is_empty(), !self.url.is_empty()].into_iter().filter(|is| *is).count() != 1 {
+            return invalid(format!("{}: either a program for Windows, Linux or both, or another file, or a link", self.name));
         }
-        if !self.file.is_empty() {
-            checked_name(&self.file)?;
-            let Some(program) = self.program else {
-                return invalid(format!("{}: say whether its file is a program that the launcher starts (\"program\": true) or not (false)", self.name));
-            };
-            if program && !PROGRAMS.iter().any(|end| self.file.to_ascii_lowercase().ends_with(end)) {
-                return invalid(format!("{}: a program is an .exe, an .AppImage, or a .zip with one of them in it", self.name));
-            }
-        } else if self.program.take() == Some(true) {
-            return invalid(format!("{}: a link is no program", self.name));
-        }
+        self.names().try_for_each(|name| checked_name(name))?;
         let good = |id: &str| id.len() <= MAX_TOOL_ID && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if !good(&self.id) {
             return invalid(format!("a tool's id has at most {MAX_TOOL_ID} small letters, digits and hyphens"));
         }
         Ok(self)
     }
-}
 
+    fn names(&self) -> impl Iterator<Item = &String> {
+        [&self.windows, &self.linux, &self.file].into_iter().filter(|n| !n.is_empty())
+    }
+
+    /// As the launcher reads it. None: it is in the app's releases, and nobody knows where those are.
+    fn listed(&self, repo: &str) -> Option<Value> {
+        let mut v = json!({"id": self.id, "name": self.name, "about": self.about, "icon": self.icon});
+        match (&self.url, &self.file) {
+            (url, _) if !url.is_empty() => v["url"] = json!(url),
+            _ if repo.is_empty() => return None,
+            (_, file) if !file.is_empty() => v["file"] = json!({"repo": repo, "name": file}),
+            _ => v["files"] = json!(files(&self.windows, &self.linux, repo)),
+        }
+        Some(v)
+    }
+
+    fn told(&self) -> String {
+        format!("{} ({}{}{})", self.name, told(&self.windows, &self.linux), self.file, self.url)
+    }
+}
 /// An id for each tool that has none, from its name, which no other has.
 fn with_ids(mut tools: Vec<Tool>) -> Done<Vec<Tool>> {
     let mut taken: BTreeSet<String> = BTreeSet::new();
@@ -213,56 +201,37 @@ fn with_ids(mut tools: Vec<Tool>) -> Done<Vec<Tool>> {
 }
 
 impl Said {
-    /// The names of all files to look for.
-    fn wanted(&self) -> BTreeSet<&str> {
+    /// The names of all its files.
+    fn names(&self) -> BTreeSet<&str> {
         let programs = self.crossplay.iter().flat_map(|p| [&p.windows, &p.linux]);
-        programs.chain(self.tools.iter().map(|t| &t.file)).map(String::as_str).filter(|n| !n.is_empty()).collect()
-    }
-
-
-    /// The consoles of which players can get something now.
-    fn platforms(&self, found: &[Found]) -> String {
-        let there: Vec<&str> = self.crossplay.iter().filter(|p| !p.found(found).is_empty()).map(|p| p.platform.as_str()).collect();
-        there.join(",")
+        programs.chain(self.tools.iter().flat_map(Tool::names)).map(String::as_str).filter(|n| !n.is_empty()).collect()
     }
 }
 
-impl Program {
-    /// Its files that can be offered, as the launcher reads them.
-    fn found(&self, found: &[Found]) -> Vec<Value> {
-        let one = |(system, wanted): (&str, &String)| {
-            let f = found.iter().find(|f| !wanted.is_empty() && f.wanted == *wanted && !f.sha256.is_empty())?;
-            Some(json!({"system": system, "repo": f.repo, "tag": f.tag, "name": f.name, "size": f.size, "sha256": f.sha256}))
-        };
-        self.files().into_iter().filter_map(one).collect()
-    }
+/// What an app's developer said. Nothing, if they said nothing.
+fn of(db: &Connection, app: &str) -> Done<Said> {
+    let said = db.query_row("SELECT said FROM app_extras WHERE app = ?1", [app], |r| r.get::<String>(0)).optional()?;
+    said.map_or(Ok(Said::default()), |said| {
+        serde_json::from_str(&said).map_err(|e| {
+            eprintln!("identity: LOOK: what {app} has besides its files for the PC can't be read: {e}");
+            no(500, "REGISTRY_ERROR", "that didn't work; try again")
+        })
+    })
 }
 
-/// What an app's developer said, and what the site found of it: when it last looked (0: not yet).
-pub(crate) fn of(db: &Connection, app: &str) -> Done<(Said, Vec<Found>, u64)> {
-    let row = db.query_row("SELECT said, found, looked FROM app_extras WHERE app = ?1", [app], |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?, r.get::<i64>(2)?)));
-    let Some((said, found, looked)) = row.optional()? else { return Ok(Default::default()) };
-    let bad = |e: serde_json::Error| {
-        eprintln!("identity: LOOK: what {app} has besides its files for the PC can't be read: {e}");
-        no(500, "REGISTRY_ERROR", "that didn't work; try again")
-    };
-    Ok((serde_json::from_str(&said).map_err(bad)?, serde_json::from_str(&found).map_err(bad)?, looked as u64))
+/// Whether the launcher takes files of it from its repository.
+pub(crate) fn has_files(db: &Connection, app: &str) -> Done<bool> {
+    Ok(!of(db, app)?.names().is_empty())
 }
 
-fn keep(tx: &Transaction, app: &str, said: &Said, found: &[Found], looked: u64) -> Done<()> {
-    if said.wanted().is_empty() && said.tools.is_empty() {
+fn keep(tx: &Transaction, app: &str, said: &Said) -> Done<()> {
+    if *said == Said::default() {
         tx.execute("DELETE FROM app_extras WHERE app = ?1", [app])?;
         return Ok(());
     }
-    let sql = "INSERT INTO app_extras (app, said, found, looked, platforms) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (app) DO UPDATE SET said = ?2, found = ?3, looked = ?4, platforms = ?5";
-    tx.execute(sql, params![app, json!(said).to_string(), json!(found).to_string(), looked as i64, said.platforms(found)])?;
-    Ok(())
-}
-
-/// The app has another repository now, or none: what was found in the last one isn't its any more.
-pub(crate) fn forget(tx: &Transaction, app: &str) -> Done<()> {
-    tx.execute("UPDATE app_extras SET found = '[]', looked = 0, platforms = '' WHERE app = ?1", [app])?;
+    let platforms: Vec<&str> = said.crossplay.iter().map(|p| p.platform.as_str()).collect();
+    let sql = "INSERT INTO app_extras (app, said, platforms) VALUES (?1, ?2, ?3) ON CONFLICT (app) DO UPDATE SET said = ?2, platforms = ?3";
+    tx.execute(sql, params![app, json!(said).to_string(), platforms.join(",")])?;
     Ok(())
 }
 
@@ -273,9 +242,8 @@ impl Registry {
     }
 
     /// What an app has besides, as its page on the site shows it.
-    pub(crate) fn extras_of(&self, app: &str) -> Done<Value> {
-        let (said, found, looked) = of(&self.db.lock().unwrap(), app)?;
-        Ok(json!({"crossplay": said.crossplay, "tools": said.tools, "found": found, "looked": looked}))
+    pub(crate) fn extras_of(&self, app: &str) -> Done<Said> {
+        of(&self.db.lock().unwrap(), app)
     }
 
     /// Its developer writes what it has. Where an operator approves versions, nobody would look at these, so there they are only for
@@ -283,7 +251,7 @@ impl Registry {
     pub fn set_extras(&self, id: &str, change: Change, by: &Actor, now: u64) -> Done<()> {
         self.apps_tx(|tx| {
             let app = owned(tx, id, by)?;
-            let (was, found, looked) = of(tx, id)?;
+            let was = of(tx, id)?;
             let mut said = was.clone();
             if let Some(programs) = change.crossplay {
                 let programs = programs.into_iter().filter(|p| !p.windows.is_empty() || !p.linux.is_empty()).map(Program::checked).collect::<Done<Vec<_>>>()?;
@@ -301,98 +269,28 @@ impl Registry {
             if said == was {
                 return Ok(());
             }
-            let more = !said.wanted().is_subset(&was.wanted()) || said.tools.iter().any(|t| !was.tools.contains(t));
-            if more && !self.trusted(&app) {
+            let more_files = !said.names().is_subset(&was.names());
+            if (more_files || said.tools.iter().any(|t| !was.tools.contains(t))) && !self.trusted(&app) {
                 return Err(no(403, "NOT_VERIFIED", "on this network only developers that an operator knows can offer a program for a console or a tool: ask us first"));
             }
-            let more_files = !said.wanted().is_subset(&was.wanted());
             if more_files && releases::of(tx, id)?.is_none_or(|s| s.repo.is_empty()) {
                 return Err(no(409, "RELEASES_NEEDED", "name your repository on GitHub first: the files come from its releases"));
             }
-            // The launcher runs such a file and opens a link as they are, and a key can name an app's first repository. So whoever finds
-            // one gives players neither.
+            // The launcher starts such a file and opens a link as they are. So whoever finds a key gives players neither.
             let links = |s: &Said| s.tools.iter().map(|t| t.url.clone()).filter(|u| !u.is_empty()).collect::<BTreeSet<_>>();
-            if app.public.is_some() && (more_files || !links(&said).is_subset(&links(&was))) {
+            let programs = |s: &Said| s.tools.iter().filter(|t| t.file.is_empty()).flat_map(|t| t.names().cloned().collect::<Vec<_>>()).collect::<BTreeSet<_>>();
+            if app.public.is_some() && (more_files || !links(&said).is_subset(&links(&was)) || !programs(&said).is_subset(&programs(&was))) {
                 by.in_person("give a public app another file or link for its players")?;
             }
-            let wanted = said.wanted();
-            // With a new name to look for, nobody has looked yet. What was found of the others stays good.
-            let looked = if wanted.is_subset(&was.wanted()) { looked } else { 0 };
-            let found: Vec<Found> = found.into_iter().filter(|f| wanted.contains(f.wanted.as_str())).collect();
-            keep(tx, id, &said, &found, looked)?;
+            keep(tx, id, &said)?;
             if said.crossplay != was.crossplay {
-                let told: Vec<String> = said.crossplay.iter().map(Program::told).collect();
-                note(tx, &app, by, "crossplay programs named", &or_none(told), now)?;
+                let all: Vec<String> = said.crossplay.iter().map(|p| format!("{}: {}", p.platform, told(&p.windows, &p.linux))).collect();
+                note(tx, &app, by, "crossplay programs named", &or_none(all), now)?;
             }
             if said.tools != was.tools {
-                let told: Vec<String> = said.tools.iter().map(|t| format!("{} ({}{})", t.name, t.file, t.url)).collect();
-                note(tx, &app, by, "tools named", &or_none(told), now)?;
+                note(tx, &app, by, "tools named", &or_none(said.tools.iter().map(Tool::told).collect()), now)?;
             }
             Ok(())
-        })
-    }
-
-    /// What the site found in the releases of the repository `number`, of all the names it was told to look for: a file that isn't in it
-    /// isn't there any more. By the rules of [`Registry::add_latest`]: from the repository that the app's developer named, and no other.
-    /// Whether anything is another than before.
-    pub fn extras_found(&self, id: &str, number: u64, all: Vec<Found>, now: u64) -> Done<bool> {
-        self.apps_tx(|tx| {
-            let app = find(tx, id)?;
-            if app.state() == "banned" {
-                return Err(no(409, "APP_STATE", format!("{id} is banned")));
-            }
-            // Also when nothing was found: what somebody saw in the repository before this one says nothing about this one.
-            if releases::of(tx, id)?.is_none_or(|s| s.repo.is_empty() || number == 0 || (s.number != 0 && s.number != number)) {
-                return Err(no(409, "RELEASES_ELSEWHERE", "its developer names another repository by now"));
-            }
-            let (said, was, _) = of(tx, id)?;
-            let wanted = said.wanted();
-            let mut found: Vec<Found> = Vec::new();
-            for f in if self.trusted(&app) { all } else { Vec::new() } {
-                // Its developer wrote another name while the site was looking.
-                if !wanted.contains(f.wanted.as_str()) || found.iter().any(|o| o.wanted == f.wanted) {
-                    continue;
-                }
-                releases::is_theirs(tx, id, number, &f.repo)?;
-                let tag = (1..=MAX_TAG).contains(&f.tag.len()) && f.tag.bytes().all(|b| b.is_ascii_graphic() && !b"\"'<>\\{}`^|?#%*:~[".contains(&b));
-                let good = github_repo(&f.repo) && tag && !f.tag.contains("..") && github_name(&f.name, 200) && is_called(&f.wanted, &f.name);
-                if !good || !(1..=MAX_SIZE).contains(&f.size) || !(f.sha256.is_empty() || is_hash(&f.sha256)) {
-                    return invalid("that is no file in a release on GitHub");
-                }
-                found.push(f);
-            }
-            // One line each, however many files: a developer's releases don't fill the history.
-            let new = found.iter().filter(|f| !was.contains(f)).map(|f| {
-                let hash = if f.sha256.is_empty() { "without a hash" } else { &f.sha256 };
-                format!("{} in release {} of {}, SHA-256 {hash}", f.name, f.tag, f.repo)
-            });
-            let gone = was.iter().filter(|f| !found.iter().any(|n| n.wanted == f.wanted)).map(|f| f.name.clone());
-            for (what, files) in [("crossplay and tool files found", new.collect::<Vec<_>>()), ("files not in the releases any more", gone.collect())] {
-                if !files.is_empty() {
-                    note(tx, &app, &Actor::itself(), what, &files.join("; "), now)?;
-                }
-            }
-            let changed = found != was;
-            if !wanted.is_empty() {
-                keep(tx, id, &said, &found, now)?;
-            }
-            Ok(changed)
-        })
-    }
-
-    /// Every app with files to look for: `{"app", "repo", "number", "wanted", "looked"}`. One that is banned waits.
-    pub(crate) fn extras_followed(&self) -> Done<Vec<Value>> {
-        self.apps_tx(|tx| {
-            let mut all = Vec::new();
-            for app in tx.query("SELECT app FROM app_extras ORDER BY app", (), |r| r.get::<String>(0))? {
-                // One that can't be read, as after a newer version of this program, is no reason to look for none.
-                let Ok((said, _, looked)) = of(tx, &app) else { continue };
-                let Some(s) = releases::of(tx, &app)?.filter(|s| !s.repo.is_empty()) else { continue };
-                if !said.wanted().is_empty() && find(tx, &app)?.state() != "banned" {
-                    all.push(json!({"app": app, "repo": s.repo, "number": s.number, "wanted": said.wanted(), "looked": looked}));
-                }
-            }
-            Ok(all)
         })
     }
 
@@ -403,10 +301,12 @@ impl Registry {
         let db = self.db.lock().unwrap();
         let mut out = Vec::new();
         for app in app_where(&db, "WHERE a.public IS NOT NULL ORDER BY a.id", ())?.iter().filter(|a| a.state() == "public") {
-            let (said, found, _) = if self.trusted(app) { of(&db, &app.id).unwrap_or_default() } else { Default::default() };
+            // One that can't be read, as after a newer version of this program, takes no other off the list.
+            let said = if self.trusted(app) { of(&db, &app.id).unwrap_or_default() } else { Said::default() };
+            let repo = releases::of(&db, &app.id)?.map(|s| s.repo).unwrap_or_default();
             let mut crossplay: Vec<Value> = if on_switch.contains(&app.id) { vec![json!({"platform": SWITCH})] } else { vec![] };
-            crossplay.extend(said.crossplay.iter().map(|p| (p, p.found(&found))).filter(|(_, files)| !files.is_empty()).map(|(p, files)| json!({"platform": p.platform, "files": files})));
-            let tools: Vec<Value> = said.tools.iter().filter_map(|t| tool(t, &found)).collect();
+            crossplay.extend(said.crossplay.iter().filter(|_| !repo.is_empty()).map(|p| json!({"platform": p.platform, "files": files(&p.windows, &p.linux, &repo)})));
+            let tools: Vec<Value> = said.tools.iter().filter_map(|t| t.listed(&repo)).collect();
             if !crossplay.is_empty() || !tools.is_empty() {
                 out.push(json!({"app": app.id, "crossplay": crossplay, "tools": tools}));
             }
@@ -415,22 +315,7 @@ impl Registry {
     }
 }
 
-/// A tool as the launcher reads it. None: its file is in no release yet.
-fn tool(t: &Tool, found: &[Found]) -> Option<Value> {
-    let mut v = json!({"id": t.id, "name": t.name, "about": t.about, "icon": t.icon});
-    if t.file.is_empty() {
-        v["url"] = json!(t.url);
-    } else {
-        let f = found.iter().find(|f| f.wanted == t.file)?;
-        v["file"] = json!({"repo": f.repo, "tag": f.tag, "name": f.name, "size": f.size, "program": t.program == Some(true)});
-        if !f.sha256.is_empty() {
-            v["file"]["sha256"] = json!(f.sha256);
-        }
-    }
-    Some(v)
-}
-
-/// The platforms of an app's row: those of its patches and its files for the PC, and `more`, of [`Said::platforms`].
+/// The platforms of an app's row: those of its patches and its files for the PC, and `more`, the consoles it has a program for.
 pub(crate) fn platforms(patches: Option<String>, more: Option<String>) -> Vec<String> {
     let mut all: Vec<String> = [patches, more].iter().flatten().flat_map(|s| s.split(',')).filter(|p| !p.is_empty()).map(String::from).collect();
     all.sort();
@@ -465,15 +350,15 @@ mod tests {
     }
 
     fn tool_of(name: &str, file: &str, url: &str) -> Tool {
-        Tool { name: name.into(), about: "What it does.".into(), file: file.into(), program: (!file.is_empty()).then_some(false), url: url.into(), ..Tool::default() }
+        Tool { name: name.into(), about: "What it does.".into(), file: file.into(), url: url.into(), ..Tool::default() }
+    }
+
+    fn runs(name: &str, windows: &str, linux: &str) -> Tool {
+        Tool { windows: windows.into(), linux: linux.into(), ..tool_of(name, "", "") }
     }
 
     fn tools(all: &[Tool]) -> Change {
         Change { crossplay: None, tools: Some(all.to_vec()) }
-    }
-
-    fn found(wanted: &str, name: &str, hash: &str) -> Found {
-        Found { wanted: wanted.into(), repo: "dev/starblazer".into(), tag: "ps5-v1.0.0".into(), name: name.into(), size: 9, sha256: hash.repeat(64) }
     }
 
     impl T {
@@ -482,9 +367,6 @@ mod tests {
         }
         fn say(&self, c: Change) -> Done<()> {
             self.r.set_extras("starblazer", c, &self.dev, 20)
-        }
-        fn find(&self, all: &[Found]) -> Done<bool> {
-            self.r.extras_found("starblazer", 7, all.to_vec(), 30)
         }
         fn list(&self) -> Value {
             json!(self.r.extras_list().unwrap())
@@ -495,158 +377,121 @@ mod tests {
     }
 
     #[test]
-    fn a_program_for_a_console_is_offered_once_its_file_was_found() {
+    fn a_program_for_a_console_comes_from_the_app_s_own_releases() {
         let t = public();
-        t.say(ps5("Setup-PS5.exe", "Setup-*.AppImage")).unwrap();
-        assert_eq!((t.list(), t.platforms().len()), (json!([]), 0));
-        let to_look = t.r.extras_followed().unwrap();
-        assert_eq!(json!(to_look), json!([{"app": "starblazer", "repo": "dev/starblazer", "number": 7, "wanted": ["Setup-*.AppImage", "Setup-PS5.exe"], "looked": 0}]));
-        assert!(t.find(&[found("Setup-PS5.exe", "Setup-PS5.exe", "a"), found("Setup-*.AppImage", "Setup-1.0.0.AppImage", "")]).unwrap());
-        // Without a hash the launcher couldn't tell whether it is that file.
-        let file = json!({"system": "windows-x64", "repo": "dev/starblazer", "tag": "ps5-v1.0.0", "name": "Setup-PS5.exe", "size": 9, "sha256": "a".repeat(64)});
-        assert_eq!(t.list(), json!([{"app": "starblazer", "crossplay": [{"platform": "ps5", "files": [file]}], "tools": []}]));
-        assert_eq!(t.platforms(), ["ps5"]);
-        // The same again is no change; the next release's is, and so is one that went.
-        let now = [found("Setup-PS5.exe", "Setup-PS5.exe", "a"), found("Setup-*.AppImage", "Setup-1.0.0.AppImage", "")];
-        assert!(!t.find(&now).unwrap());
-        assert!(t.find(&[found("Setup-PS5.exe", "Setup-PS5.exe", "b")]).unwrap());
-        assert_eq!(t.list()[0]["crossplay"][0]["files"][0]["sha256"], "b".repeat(64));
-        assert!(t.find(&[]).unwrap());
-        assert_eq!((t.list(), t.platforms().len()), (json!([]), 0));
-        let history: Vec<String> = t.r.app_history("starblazer", "").unwrap().into_iter().map(|l| format!("{} {}", l.role, l.what)).take(3).collect();
-        assert_eq!(history, ["operator files not in the releases any more", "operator files not in the releases any more", "operator crossplay and tool files found"]);
-        // Another name leaves nothing of the old one, and none ends it.
-        t.find(&now).unwrap();
-        t.say(ps5("Other.exe", "")).unwrap();
-        assert_eq!(t.list(), json!([]));
-        t.say(ps5("", "")).unwrap();
-        assert!(t.r.extras_followed().unwrap().is_empty());
-    }
-
-    #[test]
-    fn only_from_the_repository_that_its_developer_named() {
-        let t = public();
-        t.say(ps5("a.exe", "")).unwrap();
-        let file = found("a.exe", "a.exe", "a");
-        for (number, files) in [(8, vec![file.clone()]), (8, vec![]), (0, vec![])] {
-            assert_eq!(code(t.r.extras_found("starblazer", number, files, 30)), "RELEASES_ELSEWHERE");
-        }
-        assert_eq!(code(t.find(&[Found { repo: "eve/evil".into(), ..file.clone() }])), "RELEASES_ELSEWHERE");
-        assert!(!t.find(&[Found { wanted: "b.exe".into(), ..file.clone() }]).unwrap(), "nobody asked for it");
-        for wrong in [Found { name: "b.exe".into(), ..file.clone() }, Found { size: 0, ..file.clone() }, Found { sha256: "x".into(), ..file.clone() }, Found { tag: "../x\"".into(), ..file.clone() }, Found { tag: "a?b".into(), ..file.clone() }, Found { tag: "a/../b".into(), ..file.clone() }] {
-            assert_eq!(code(t.find(std::slice::from_ref(&wrong))), "EXTRAS_INVALID", "{wrong:?}");
-        }
-        t.find(&[file]).unwrap();
-        // Another name of the same one keeps it, another repository doesn't.
+        t.say(ps5("PS5-Setup", "PS5.AppImage")).unwrap();
+        let file = |system: &str, repo: &str, name: &str| json!({"system": system, "repo": repo, "name": name});
+        let of = |repo: &str| json!([{"app": "starblazer", "crossplay": [{"platform": "ps5", "files": [file("windows-x64", repo, "PS5-Setup"), file("linux-x64", repo, "PS5.AppImage")]}], "tools": []}]);
+        assert_eq!((t.list(), t.platforms()), (of("dev/starblazer"), vec!["ps5".to_string()]));
+        // From wherever its releases are now, and from nowhere without any.
         t.names("dev/new-name", 7);
-        assert_eq!(t.list().as_array().unwrap().len(), 1);
-        t.names("dev/other", 9);
-        assert_eq!((t.list(), t.platforms().len()), (json!([]), 0));
-        // Without a repository there is nothing to add, but always something to take out.
-        t.say(tools(&[tool_of("Map", "map.zip", "")])).unwrap();
+        assert_eq!(t.list(), of("dev/new-name"));
         t.names("", 0);
-        assert_eq!(code(t.say(ps5("b.exe", ""))), "RELEASES_NEEDED");
+        assert_eq!((t.list(), t.platforms().len()), (json!([]), 0));
+        // Then there is nothing to add, but always something to take out.
+        assert_eq!(code(t.say(ps5("Other", ""))), "RELEASES_NEEDED");
+        t.say(ps5("PS5-Setup", "")).unwrap();
+        // And no key says where they come from next.
+        let key = Actor { key: Some("0123456789abcdef".into()), ..t.dev.clone() };
+        assert_eq!(code(t.r.set_releases("starblazer", Source { repo: "eve/evil".into(), number: 9, ..Source::default() }, &key, 21)), "ON_THE_SITE_ONLY");
         t.say(ps5("", "")).unwrap();
+        t.r.set_releases("starblazer", Source { repo: "dev/starblazer".into(), number: 7, ..Source::default() }, &key, 22).unwrap();
+        assert_eq!(t.list(), json!([]));
+        let history: Vec<String> = t.r.app_history("starblazer", "").unwrap().into_iter().filter(|l| l.what.starts_with("crossplay")).map(|l| l.detail).collect();
+        assert_eq!(history, ["none", "ps5: PS5-Setup for windows-x64", "ps5: PS5-Setup for windows-x64, PS5.AppImage for linux-x64"]);
     }
 
     #[test]
-    fn a_tool_is_a_file_or_a_link() {
+    fn a_tool_is_a_program_another_file_or_a_link() {
         let t = public();
-        t.say(tools(&[tool_of("Companion App", "companion-*.apk", ""), tool_of("Track map", "", "https://maps.example.net/x"), tool_of("Track  map!", "", "https://maps.example.net/y")])).unwrap();
-        assert_eq!(t.list()[0]["tools"].as_array().unwrap().len(), 2, "one is in no release yet");
-        t.find(&[found("companion-*.apk", "companion-1.2.0.apk", "c")]).unwrap();
-        assert_eq!(t.list()[0]["tools"][0]["file"]["sha256"], "c".repeat(64));
-        t.find(&[found("companion-*.apk", "companion-1.2.0.apk", "")]).unwrap();
-        assert_eq!(t.list()[0]["tools"][0], json!({"id": "companion-app", "name": "Companion App", "about": "What it does.", "icon": "tool",
-            "file": {"repo": "dev/starblazer", "tag": "ps5-v1.0.0", "name": "companion-1.2.0.apk", "size": 9, "program": false}}));
-        assert_eq!((t.list()[0]["tools"][1]["url"].as_str(), t.list()[0]["tools"][2]["id"].as_str()), (Some("https://maps.example.net/x"), Some("track-map-2")));
+        t.say(tools(&[tool_of("Companion App", "companion.apk", ""), runs("Track map", "map-win", ""), tool_of("Track  map!", "", "https://maps.example.net/y")])).unwrap();
+        let all = t.list()[0]["tools"].clone();
+        assert_eq!(all[0], json!({"id": "companion-app", "name": "Companion App", "about": "What it does.", "icon": "tool", "file": {"repo": "dev/starblazer", "name": "companion.apk"}}));
+        assert_eq!(all[1]["files"], json!([{"system": "windows-x64", "repo": "dev/starblazer", "name": "map-win"}]));
+        assert_eq!((all[2]["url"].as_str(), all[2]["id"].as_str(), all[2].get("file")), (Some("https://maps.example.net/y"), Some("track-map-2"), None));
         assert!(t.platforms().is_empty(), "no platform");
-        // Its id stays when it gets another name, and what was found stays found.
-        let (mut said, ..) = of(&t.r.db.lock().unwrap(), "starblazer").unwrap();
+        // Its id stays when it gets another name.
+        let mut said = t.r.extras_of("starblazer").unwrap();
         said.tools[0].name = "Pocket app".into();
         t.say(tools(&said.tools)).unwrap();
         assert_eq!((t.list()[0]["tools"][0]["id"].as_str(), t.list()[0]["tools"][0]["name"].as_str()), (Some("companion-app"), Some("Pocket app")));
-        // The one doesn't touch the other.
-        t.say(ps5("a.exe", "")).unwrap();
+        // The one doesn't touch the other, and only a link needs no repository.
+        t.say(ps5("PS5-Setup", "")).unwrap();
         assert_eq!(t.list()[0]["tools"].as_array().unwrap().len(), 3);
+        t.names("", 0);
+        assert_eq!((t.list()[0]["tools"].as_array().unwrap().len(), t.list()[0]["crossplay"].as_array().unwrap().len()), (1, 0));
+        t.names("dev/starblazer", 7);
 
         let good = tool_of("Map", "map.zip", "");
         let twice = Tool { id: "map".into(), ..good.clone() };
         for wrong in [
             vec![Tool { url: "https://maps.example.net".into(), ..good.clone() }],
+            vec![Tool { windows: "map.exe".into(), ..good.clone() }],
             vec![Tool { file: String::new(), ..good.clone() }],
             vec![Tool { about: " ".into(), ..good.clone() }],
             vec![Tool { about: "x".repeat(301), ..good.clone() }],
             vec![Tool { name: "x".repeat(61), ..good.clone() }],
             vec![Tool { icon: "skull".into(), ..good.clone() }],
-            vec![Tool { program: None, ..good.clone() }],
-            vec![Tool { program: Some(true), file: "map.apk".into(), ..good.clone() }],
-            vec![Tool { program: Some(true), ..tool_of("Map", "", "https://maps.example.net") }],
             vec![Tool { id: "Map 1".into(), ..good.clone() }],
-            vec![Tool { file: "a*b*.zip".into(), ..good.clone() }],
-            vec![Tool { file: "../map.zip".into(), ..good.clone() }],
+            vec![tool_of("Map", "map-*.zip", "")],
+            vec![tool_of("Map", "../map.zip", "")],
+            vec![tool_of("Map", "ab", "")],
+            vec![runs("Map", "map-1.2.3.zip", "")],
             vec![twice.clone(), twice],
             vec![good.clone(); 13],
         ] {
             assert_eq!(code(t.say(tools(&wrong))), "EXTRAS_INVALID", "{wrong:?}");
         }
         assert_eq!(code(t.say(tools(&[tool_of("Map", "", "http://maps.example.net")]))), "APP_INVALID");
-        // A program is one, or a zip with one in it.
-        for file in ["Map.exe", "Map-*.AppImage", "map.zip"] {
-            t.say(tools(&[Tool { program: Some(true), ..tool_of("Map", file, "") }])).unwrap();
-        }
-        t.find(&[found("map.zip", "map.zip", "a")]).unwrap();
-        assert_eq!(t.list()[0]["tools"][0]["file"]["program"], true);
         assert_eq!(code(t.say(tools(&[tool_of("Official map", "map.zip", "")]))), "APP_NAME_OURS");
-        for (platform, windows) in [("switch", "a.exe"), ("ps5", "a.zip")] {
+        for (platform, windows) in [("switch", "setup.exe"), ("ps5", "setup-2.1.1.exe")] {
             let mut c = ps5(windows, "");
             c.crossplay.as_mut().unwrap()[0].platform = platform.into();
             assert_eq!(code(t.say(c)), "EXTRAS_INVALID", "{platform} {windows}");
         }
+        assert_eq!(["a-1.2.3.zip", "v10.20.30", "a-1.2.zip", "x64-86", "ps5.exe", "a.7.b.8.c.9"].map(has_version), [true, true, false, false, false, false]);
     }
 
     #[test]
     fn who_may_and_who_is_listed() {
         let t = app(true);
-        assert_eq!(code(t.say(ps5("a.exe", ""))), "RELEASES_NEEDED");
+        assert_eq!(code(t.say(ps5("PS5-Setup", ""))), "RELEASES_NEEDED");
         let map = |at: &str| tools(&[tool_of("Map", "", at)]);
-        t.say(map("https://maps.example.net/1")).unwrap(); // a link needs no repository
+        t.say(map("https://maps.example.net/1")).unwrap();
         t.names("dev/starblazer", 7);
         let key = Actor { key: Some("0123456789abcdef".into()), ..t.dev.clone() };
         t.r.set_extras("starblazer", map("https://maps.example.net/2"), &key, 20).unwrap();
         assert_eq!(t.list(), json!([]), "not of an app in test");
         t.r.act_on_app("starblazer", Act::Ask, "", &t.dev, None, 11).unwrap();
         assert_eq!(t.list().as_array().unwrap().len(), 1);
-        // Players have it now: a key gives them no new file or link. It may take one out, and change what is said of one.
-        for c in [map("https://evil.example.net"), ps5("a.exe", ""), tools(&[tool_of("Map", "map.zip", "")])] {
+        // Players have it now: a key gives them no new file or link, and starts none that was only downloaded. It may take one out, and
+        // change what is said of one.
+        for c in [map("https://evil.example.net"), ps5("PS5-Setup", ""), tools(&[tool_of("Map", "map.zip", "")])] {
             assert_eq!(code(t.r.set_extras("starblazer", c, &key, 20)), "ON_THE_SITE_ONLY");
         }
         t.r.set_extras("starblazer", tools(&[tool_of("All maps", "", "https://maps.example.net/2")]), &key, 20).unwrap();
-        t.say(ps5("a.exe", "b.AppImage")).unwrap();
-        t.r.set_extras("starblazer", ps5("a.exe", ""), &key, 20).unwrap();
-        assert_eq!(code(t.r.set_extras("starblazer", ps5("b.exe", ""), &t.other, 20)), "APP_NOT_FOUND");
+        t.say(tools(&[tool_of("Map", "map.zip", "")])).unwrap();
+        assert_eq!(code(t.r.set_extras("starblazer", tools(&[runs("Map", "map.zip", "")]), &key, 20)), "ON_THE_SITE_ONLY");
+        t.say(ps5("PS5-Setup", "PS5.AppImage")).unwrap();
+        t.r.set_extras("starblazer", ps5("PS5-Setup", ""), &key, 20).unwrap();
+        assert_eq!(code(t.r.set_extras("starblazer", ps5("Other", ""), &t.other, 20)), "APP_NOT_FOUND");
         t.r.act_on_app("starblazer", Act::Pause, "It is broken.", &t.moderator, None, 21).unwrap();
         assert_eq!(t.list(), json!([]));
         t.r.act_on_app("starblazer", Act::Ban, "It steals.", &t.boss, None, 22).unwrap();
-        assert!(t.r.extras_followed().unwrap().is_empty());
-        assert_eq!(code(t.find(&[])), "APP_STATE");
-        assert_eq!(code(t.say(ps5("c.exe", ""))), "APP_BANNED");
+        assert_eq!(code(t.say(ps5("Third", ""))), "APP_BANNED");
 
         // Where somebody approves versions, nobody looks at these: only from those whom an operator knows. Taking out is always possible.
         let t = app(false);
         t.names("dev/starblazer", 7);
-        assert_eq!(code(t.say(ps5("a.exe", ""))), "NOT_VERIFIED");
+        assert_eq!(code(t.say(ps5("PS5-Setup", ""))), "NOT_VERIFIED");
         t.r.verify_developer(&t.dev.uid, true, &t.boss, 15).unwrap();
-        t.say(ps5("a.exe", "")).unwrap();
+        t.say(ps5("PS5-Setup", "")).unwrap();
         t.r.act_on_app("starblazer", Act::Ask, "", &t.dev, None, 15).unwrap();
         t.r.act_on_app("starblazer", Act::Approve, "", &t.boss, None, 15).unwrap();
-        t.find(&[found("a.exe", "a.exe", "a")]).unwrap();
-        assert_eq!((t.list().as_array().unwrap().len(), t.platforms().len()), (1, 1));
+        assert_eq!(t.list().as_array().unwrap().len(), 1);
         t.r.verify_developer(&t.dev.uid, false, &t.boss, 16).unwrap();
-        assert_eq!(t.list(), json!([]), "nobody looks at their next release either");
-        t.find(&[found("a.exe", "a.exe", "b")]).unwrap();
-        assert!(t.platforms().is_empty());
-        assert_eq!(code(t.say(ps5("b.exe", ""))), "NOT_VERIFIED");
+        assert_eq!(t.list(), json!([]));
+        assert_eq!(code(t.say(ps5("Other", ""))), "NOT_VERIFIED");
         t.say(ps5("", "")).unwrap();
     }
 }

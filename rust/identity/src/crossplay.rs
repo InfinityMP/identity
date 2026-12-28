@@ -40,7 +40,7 @@ use crate::db::{self, params, Connection, OptionalExtension, Row, Transaction};
 use crate::http::{client_ip, error, too_many, Accounts};
 use crate::limits;
 use crate::registry::Registry;
-use crate::releases;
+use crate::releases::{self, Source};
 use crate::seal;
 
 /// The one console there is an app for.
@@ -729,7 +729,12 @@ impl Registry {
         // Which repository it is stays known, whatever becomes of the release.
         self.apps_tx(|tx| {
             find(tx, id)?;
-            releases::is_theirs(tx, id, number, &repo)
+            let of = releases::of(tx, id)?.filter(|s| !s.repo.is_empty() && number != 0 && (s.number == 0 || s.number == number));
+            let of = of.ok_or_else(|| no(409, "RELEASES_ELSEWHERE", "its developer names another repository by now"))?;
+            if !of.repo.eq_ignore_ascii_case(&repo) {
+                return Err(no(409, "RELEASES_ELSEWHERE", format!("GitHub calls the repository {repo} now, and not {}: save the new name on your app's page", of.repo)));
+            }
+            if of.number == 0 { releases::keep(tx, id, &Source { number, ..of }) } else { Ok(()) }
         })?;
         self.apps_tx(|tx| {
             // By the rules for its developer, who said so once.
@@ -1152,7 +1157,6 @@ mod tests {
     use super::*;
     use crate::apps::tests::{code, fields, png, sources, start, T};
     use crate::apps::Act as AppAct;
-    use crate::releases::Source;
 
     const GAME: &str = "0123456789ABCDEF";
 
