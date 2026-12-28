@@ -31,8 +31,11 @@ pub const DEFAULT_TTL_SECS: u64 = 600;
 /// How far a server's clock may be ahead of or behind the Identity Provider's.
 pub const SKEW_SECS: u64 = 60;
 
-/// The words of [`Claims::platform`].
-pub const PLATFORMS: [&str; 3] = ["pc", "ps5", "switch"];
+/// The numbers of [`Claims::platform`].
+pub const PC: u8 = 1;
+pub const SWITCH: u8 = 2;
+pub const PS5: u8 = 3;
+pub const PLATFORMS: [u8; 3] = [PC, SWITCH, PS5];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claims {
@@ -61,10 +64,9 @@ pub struct Claims {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
     /// What the player plays on, one of [`PLATFORMS`], as the software that asked for this token says of itself. The
-    /// signature proves who the player is, not this: show an icon with it, and base no rule on it. `None`: not known, which
-    /// is not "pc".
+    /// signature proves who the player is, not this: show an icon with it, and base no rule on it. `None`: not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub platform: Option<String>,
+    pub platform: Option<u8>,
     pub iat: u64,
     pub exp: u64,
 }
@@ -94,7 +96,7 @@ pub struct Subject<'a> {
     /// The app that asks for it ([`Claims::app`]).
     pub app: Option<&'a str>,
     /// What it is played on ([`Claims::platform`]).
-    pub platform: Option<&'a str>,
+    pub platform: Option<u8>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -251,7 +253,7 @@ impl Issuer {
             aud: who.aud.into(),
             game: who.game.map(Into::into),
             app: who.app.map(Into::into),
-            platform: who.platform.map(Into::into),
+            platform: who.platform,
             iat: now,
             exp: now + self.ttl_secs,
         };
@@ -475,13 +477,13 @@ mod tests {
         assert!(read(&t).for_game(&["star-blazer", "starblazer"]).is_ok());
         assert_eq!(read(&t).for_game(&["moonracer"]), Err(TokenError::WrongGame));
         assert_eq!((read(&plain).platform, read(&t).platform), (None, None), "not known is not told");
-        let t = i.issue(ISS, &Subject { platform: Some("ps5"), ..who }, 1000);
-        assert_eq!(read(&t).platform.as_deref(), Some("ps5"));
+        let t = i.issue(ISS, &Subject { platform: Some(PS5), ..who }, 1000);
+        assert_eq!(read(&t).platform, Some(3));
         // The longest there can be still fits what servers take.
         let long = "a".repeat(16);
         let (aud, uid, game) = (format!("https://{}.example.net:65535", "a".repeat(174)), "f".repeat(32), "g".repeat(24));
         assert!(aud.len() == 200 && valid_audience(&aud));
-        let t = i.issue(ISS, &Subject { sub: &long, uid: &uid, name: &long, aud: &aud, game: Some(&game), app: Some(&game), platform: Some("switch") }, 4_000_000_000);
+        let t = i.issue(ISS, &Subject { sub: &long, uid: &uid, name: &long, aud: &aud, game: Some(&game), app: Some(&game), platform: Some(SWITCH) }, 4_000_000_000);
         assert!(t.len() < MAX_LEN, "{}", t.len());
     }
 

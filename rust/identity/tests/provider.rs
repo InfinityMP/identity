@@ -471,18 +471,21 @@ async fn a_token_says_what_it_is_played_on() {
     const HEADER: &str = "infinity-platform";
     const AGENT: &str = "user-agent";
     type Headers = &'static [(&'static str, &'static str)];
-    let cases: &[(Headers, Option<&str>)] = &[
+    let cases: &[(Headers, Option<u8>)] = &[
         (&[], None),
-        (&[(HEADER, "pc")], Some("pc")),
-        (&[(HEADER, "ps5"), (AGENT, "infinity-sdk/1.0.0")], Some("ps5")),
-        (&[(HEADER, "switch")], Some("switch")),
-        (&[(HEADER, "PS5")], None),
-        (&[(HEADER, "toaster")], None),
+        (&[(HEADER, "1")], Some(1)),
+        (&[(HEADER, "2")], Some(2)),
+        (&[(HEADER, "3"), (AGENT, "infinity-sdk/1.0.0")], Some(3)),
+        (&[(HEADER, "0")], None),
+        (&[(HEADER, "4")], None),
+        (&[(HEADER, "259")], None),
+        (&[(HEADER, "-1")], None),
+        (&[(HEADER, "ps5")], None),
         (&[(HEADER, "")], None),
         // The Switch patches that are out already; what they'd say in the header counts first.
-        (&[(AGENT, "infinity-switch-game")], Some("switch")),
+        (&[(AGENT, "infinity-switch-game")], Some(2)),
         (&[(AGENT, "infinity-switch-game"), (HEADER, "\u{e9}")], None),
-        (&[(AGENT, "infinity-switch-game"), (HEADER, "toaster")], None),
+        (&[(AGENT, "infinity-switch-game"), (HEADER, "9")], None),
         (&[(AGENT, "infinity-switch-gamepad")], None),
         (&[(AGENT, "infinity-sdk/1.0.0")], None),
     ];
@@ -496,7 +499,7 @@ async fn a_token_says_what_it_is_played_on() {
         assert_eq!(res.status(), StatusCode::OK, "{headers:?}");
         let r: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
         let claims = v.verify(r["token"].as_str().unwrap(), Some(SF), NOW_MS / 1000).unwrap();
-        assert_eq!(claims.platform.as_deref(), *want, "{headers:?}");
+        assert_eq!(claims.platform, *want, "{headers:?}");
     }
 }
 

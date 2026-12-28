@@ -57,11 +57,11 @@ player typed in. A server with accounts of its own is its own origin, so a game 
 - **`app` says which app asked for it**, when the player signed in to that app with its app key ("Apps"). A service that tells
   the token's bearer about other players then tells no Discord id, nor an address that holds one ("Pictures that name
   nobody"). Without it, the player's own launcher asked, or a game from before apps.
-- **`platform` says what the player plays on:** `pc`, `ps5` or `switch`. The software that asks for the token says it of
-  itself, in a header: `Infinity-Platform: ps5`. An Identity Provider from before this passes over the header, so it can
+- **`platform` says what the player plays on, as a number:** 1 a PC, 2 a Switch, 3 a PlayStation 5. The software that asks for
+  the token says it of itself, in a header: `Infinity-Platform: 3`. An Identity Provider from before this passes over the header, so it can
   always be sent. The patches of Switch games (User-Agent `infinity-switch-game`) needn't send it. Without `platform`, or with a
-  word you don't know, nothing is known: don't take it for a PC. The signature proves who the player is, not what they play
-  on: show an icon with it, and base no rule on it. Who asks for a token on behalf of a game sends the game's word, not its own.
+  number you don't know, nothing is known. The signature proves who the player is, not what they play
+  on: show an icon with it, and base no rule on it. Who asks for a token on behalf of a game sends the game's number, not its own.
 
 ### Replacing the signing key
 

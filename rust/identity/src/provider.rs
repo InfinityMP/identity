@@ -38,7 +38,7 @@ use crate::http::{bearer, client_ip, error, me, member, no_store, owner, plays, 
 use crate::limits;
 use crate::presence::valid_game;
 use crate::registry::{Registry, RegistryError};
-use crate::token::{valid_audience, Issuer, Subject, TokenError, PLATFORMS};
+use crate::token::{valid_audience, Issuer, Subject, TokenError, PLATFORMS, SWITCH};
 use crate::usage::Usage;
 
 /// The prefix the Identity Provider serves everything under.
@@ -225,10 +225,10 @@ const PLATFORM: &str = "infinity-platform";
 
 /// What the player plays on, as the software that asks says. The patches of Switch games say it in their name alone
 /// (infinity-sdk, `switch`), those that are out already too. Anything else is not known.
-fn platform(h: &HeaderMap) -> Option<&'static str> {
+fn platform(h: &HeaderMap) -> Option<u8> {
     match h.get(PLATFORM) {
-        Some(word) => PLATFORMS.into_iter().find(|p| *word == *p),
-        None => h.get(header::USER_AGENT).filter(|a| **a == "infinity-switch-game").map(|_| "switch"),
+        Some(said) => said.to_str().ok()?.parse().ok().filter(|n| PLATFORMS.contains(n)),
+        None => h.get(header::USER_AGENT).filter(|a| **a == "infinity-switch-game").map(|_| SWITCH),
     }
 }
 
