@@ -25,6 +25,8 @@ use crate::releases;
 pub const CONSOLES: [&str; 1] = ["ps5"];
 /// The pictures a tool can have: the site and the launcher draw them.
 pub const ICONS: [&str; 8] = ["tool", "phone", "map", "chart", "controller", "book", "download", "link"];
+/// Where a program can be that comes with the game: what the recomp's package was unpacked into, or the folder with the mod's `mod.json`.
+pub const FOLDERS: [&str; 2] = ["recomp", "mod"];
 const MAX_TOOLS: usize = 12;
 const MAX_TOOL_NAME: usize = 60;
 const MAX_ABOUT: usize = 300;
@@ -32,6 +34,7 @@ const MAX_URL: usize = 300;
 const MAX_TOOL_ID: usize = 40;
 const MIN_FILE: usize = 3;
 const MAX_FILE: usize = 150;
+const MAX_PATH: usize = 200;
 
 /// The program for a console, by the names of its files. Empty: there is none for that system.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -43,9 +46,10 @@ pub struct Program {
     pub linux: String,
 }
 
-/// One of three: a program (`windows`, `linux` or both), another file (`file`), or a link (`url`).
+/// One of three: a program (`windows`, `linux` or both), another file (`file`), or a link (`url`). A program is a file of the latest
+/// release, or it is there already, in a folder of the game: then `windowsIn` or `linuxIn` says which ([`FOLDERS`]), and it is a path.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Tool {
     /// Stays while the tool stays. Empty in what is sent: it gets one from its name.
     pub id: String,
@@ -56,7 +60,11 @@ pub struct Tool {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub windows: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub windows_in: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub linux: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub linux_in: String,
     /// For any system: the launcher only downloads it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub file: String,
@@ -102,6 +110,23 @@ fn checked_name(name: &str) -> Done<()> {
     }
     if has_version(name) {
         return invalid(format!("{shown}: leave the version out, or nobody finds the file in your next release. Write the part of its name that stays the same"));
+    }
+    Ok(())
+}
+
+/// Where a program is in one of the game's folders. The launcher starts nothing outside of them.
+fn checked_path(folder: &str, path: &str, windows: bool) -> Done<()> {
+    if !FOLDERS.contains(&folder) {
+        return invalid(format!("a program that comes with the game is in one of {}", FOLDERS.join(", ")));
+    }
+    let shown: String = path.chars().take(80).collect();
+    let part = |p: &str| !p.is_empty() && !p.ends_with(['.', ' ']) && !p.starts_with(' ');
+    let odd = |c: char| c.is_control() || "\\:<>\"|?*".contains(c);
+    if path.len() > MAX_PATH || path.contains(odd) || !path.split('/').all(part) {
+        return invalid(format!("{shown} isn't a path in the game's folder: write it like tools/editor.exe, from that folder on, with / between its parts"));
+    }
+    if windows && !path.to_ascii_lowercase().ends_with(".exe") {
+        return invalid(format!("{shown}: a program for Windows ends in .exe"));
     }
     Ok(())
 }
@@ -153,6 +178,13 @@ impl Tool {
         if [program, !self.file.is_empty(), !self.url.is_empty()].into_iter().filter(|is| *is).count() != 1 {
             return invalid(format!("{}: either a program for Windows, Linux or both, or another file, or a link", self.name));
         }
+        for (name, folder, windows) in [(&self.windows, &mut self.windows_in, true), (&self.linux, &mut self.linux_in, false)] {
+            if name.is_empty() {
+                folder.clear();
+            } else if !folder.is_empty() {
+                checked_path(folder, name, windows)?;
+            }
+        }
         self.names().try_for_each(|name| checked_name(name))?;
         let good = |id: &str| id.len() <= MAX_TOOL_ID && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if !good(&self.id) {
@@ -161,8 +193,18 @@ impl Tool {
         Ok(self)
     }
 
+    /// The names of its files in a release.
     fn names(&self) -> impl Iterator<Item = &String> {
-        [&self.windows, &self.linux, &self.file].into_iter().filter(|n| !n.is_empty())
+        let there = String::is_empty;
+        [(&self.windows, there(&self.windows_in)), (&self.linux, there(&self.linux_in)), (&self.file, true)].into_iter().filter(|(n, there)| *there && !n.is_empty()).map(|(n, _)| n)
+    }
+
+    /// Its program for each system. One of a release is left out while nobody knows where those are.
+    fn programs(&self, repo: &str) -> Vec<Value> {
+        let all = [("windows-x64", &self.windows, &self.windows_in), ("linux-x64", &self.linux, &self.linux_in)];
+        all.into_iter().filter(|(_, name, folder)| !name.is_empty() && (!folder.is_empty() || !repo.is_empty())).map(|(system, name, folder)| {
+            if folder.is_empty() { json!({"system": system, "repo": repo, "name": name}) } else { json!({"system": system, "in": folder, "path": name}) }
+        }).collect()
     }
 
     /// As the launcher reads it. None: it is in the app's releases, and nobody knows where those are.
@@ -170,15 +212,18 @@ impl Tool {
         let mut v = json!({"id": self.id, "name": self.name, "about": self.about, "icon": self.icon});
         match (&self.url, &self.file) {
             (url, _) if !url.is_empty() => v["url"] = json!(url),
-            _ if repo.is_empty() => return None,
-            (_, file) if !file.is_empty() => v["file"] = json!({"repo": repo, "name": file}),
-            _ => v["files"] = json!(files(&self.windows, &self.linux, repo)),
+            (_, file) if !file.is_empty() && !repo.is_empty() => v["file"] = json!({"repo": repo, "name": file}),
+            _ => match self.programs(repo) {
+                none if none.is_empty() => return None,
+                files => v["files"] = json!(files),
+            },
         }
         Some(v)
     }
 
     fn told(&self) -> String {
-        format!("{} ({}{}{})", self.name, told(&self.windows, &self.linux), self.file, self.url)
+        let folder = |name: &str, folder: &str| if name.is_empty() || folder.is_empty() { name.into() } else { format!("{folder}: {name}") };
+        format!("{} ({}{}{})", self.name, told(&folder(&self.windows, &self.windows_in), &folder(&self.linux, &self.linux_in)), self.file, self.url)
     }
 }
 /// An id for each tool that has none, from its name, which no other has.
@@ -205,6 +250,13 @@ impl Said {
     fn names(&self) -> BTreeSet<&str> {
         let programs = self.crossplay.iter().flat_map(|p| [&p.windows, &p.linux]);
         programs.chain(self.tools.iter().flat_map(Tool::names)).map(String::as_str).filter(|n| !n.is_empty()).collect()
+    }
+
+    /// What players get, and as what.
+    fn gives(&self) -> BTreeSet<(&str, &str, &str)> {
+        let programs = self.crossplay.iter().flat_map(|p| [(p.platform.as_str(), "windows", &p.windows), (&p.platform, "linux", &p.linux)]);
+        let tools = self.tools.iter().flat_map(|t| [(t.windows_in.as_str(), "windows", &t.windows), (&t.linux_in, "linux", &t.linux), ("", "file", &t.file), ("", "url", &t.url)]);
+        programs.chain(tools).map(|(of, what, name)| (of, what, name.as_str())).filter(|(.., name)| !name.is_empty()).collect()
     }
 }
 
@@ -237,7 +289,7 @@ fn keep(tx: &Transaction, app: &str, said: &Said) -> Done<()> {
 
 impl Registry {
     /// Whether players can get these of the app: where an operator approves versions nobody would look at them.
-    fn trusted(&self, app: &App) -> bool {
+    pub(crate) fn trusted(&self, app: &App) -> bool {
         self.unasked() || app.verified()
     }
 
@@ -276,10 +328,9 @@ impl Registry {
             if more_files && releases::of(tx, id)?.is_none_or(|s| s.repo.is_empty()) {
                 return Err(no(409, "RELEASES_NEEDED", "name your repository on GitHub first: the files come from its releases"));
             }
-            // The launcher starts such a file and opens a link as they are. So whoever finds a key gives players neither.
-            let links = |s: &Said| s.tools.iter().map(|t| t.url.clone()).filter(|u| !u.is_empty()).collect::<BTreeSet<_>>();
-            let programs = |s: &Said| s.tools.iter().filter(|t| t.file.is_empty()).flat_map(|t| t.names().cloned().collect::<Vec<_>>()).collect::<BTreeSet<_>>();
-            if app.public.is_some() && (more_files || !links(&said).is_subset(&links(&was)) || !programs(&said).is_subset(&programs(&was))) {
+            // The launcher starts such a file and opens a link as they are. So whoever finds a key gives players neither, nor the same
+            // file in another place, such as one that was only downloaded as a program.
+            if app.public.is_some() && !said.gives().is_subset(&was.gives()) {
                 by.in_person("give a public app another file or link for its players")?;
             }
             keep(tx, id, &said)?;
@@ -422,6 +473,24 @@ mod tests {
         assert_eq!((t.list()[0]["tools"].as_array().unwrap().len(), t.list()[0]["crossplay"].as_array().unwrap().len()), (1, 0));
         t.names("dev/starblazer", 7);
 
+        // One that comes with the game needs no release, on one system or on both.
+        let inside = Tool { windows_in: "recomp".into(), linux_in: "mod".into(), ..runs("Editor", "tools/Level Editor.EXE", "bin/editor") };
+        t.names("", 0);
+        t.say(tools(&[inside.clone(), Tool { linux_in: String::new(), linux: "editor-linux".into(), ..inside.clone() }])).map_err(|e| assert_eq!(e.code, "RELEASES_NEEDED")).unwrap_err();
+        t.say(tools(&[inside.clone()])).unwrap();
+        let both = json!([{"system": "windows-x64", "in": "recomp", "path": "tools/Level Editor.EXE"}, {"system": "linux-x64", "in": "mod", "path": "bin/editor"}]);
+        assert_eq!((&t.list()[0]["tools"][0]["files"], t.list()[0]["tools"][0]["id"].as_str()), (&both, Some("editor")));
+        t.names("dev/starblazer", 7);
+        t.say(tools(&[Tool { linux_in: String::new(), linux: "editor-linux".into(), ..inside.clone() }])).unwrap();
+        assert_eq!(t.list()[0]["tools"][0]["files"][1], json!({"system": "linux-x64", "repo": "dev/starblazer", "name": "editor-linux"}));
+        t.names("", 0);
+        assert_eq!(t.list()[0]["tools"][0]["files"], json!([both[0]]), "the other one waits for a repository");
+        t.names("dev/starblazer", 7);
+        for (folder, path) in [("recomp", "../a.exe"), ("recomp", "a/../../b.exe"), ("recomp", "/a.exe"), ("recomp", "C:/a.exe"), ("recomp", "a\\b.exe"), ("mod", "a//b.exe"), ("mod", "./a.exe"), ("mod", "a /b.exe"), ("mod", "a./b.exe"), ("mod", "a.sh"), ("mod", "a.exe\n"), ("home", "a.exe")] {
+            assert_eq!(code(t.say(tools(&[Tool { windows_in: folder.into(), ..runs("Editor", path, "") }]))), "EXTRAS_INVALID", "{folder} {path:?}");
+        }
+        assert_eq!(code(t.say(tools(&[Tool { windows_in: "mod".into(), ..runs("Editor", &format!("{}.exe", "a".repeat(200)), "") }]))), "EXTRAS_INVALID");
+
         let good = tool_of("Map", "map.zip", "");
         let twice = Tool { id: "map".into(), ..good.clone() };
         for wrong in [
@@ -471,9 +540,13 @@ mod tests {
         }
         t.r.set_extras("starblazer", tools(&[tool_of("All maps", "", "https://maps.example.net/2")]), &key, 20).unwrap();
         t.say(tools(&[tool_of("Map", "map.zip", "")])).unwrap();
-        assert_eq!(code(t.r.set_extras("starblazer", tools(&[runs("Map", "map.zip", "")]), &key, 20)), "ON_THE_SITE_ONLY");
+        // Nor the same file as something else, or on another console or system.
+        for c in [tools(&[runs("Map", "map.zip", "")]), ps5("map.zip", ""), tools(&[Tool { windows_in: "mod".into(), ..runs("Map", "map.exe", "") }])] {
+            assert_eq!(code(t.r.set_extras("starblazer", c, &key, 20)), "ON_THE_SITE_ONLY");
+        }
         t.say(ps5("PS5-Setup", "PS5.AppImage")).unwrap();
         t.r.set_extras("starblazer", ps5("PS5-Setup", ""), &key, 20).unwrap();
+        assert_eq!(code(t.r.set_extras("starblazer", ps5("PS5-Setup", "PS5-Setup"), &key, 20)), "ON_THE_SITE_ONLY");
         assert_eq!(code(t.r.set_extras("starblazer", ps5("Other", ""), &t.other, 20)), "APP_NOT_FOUND");
         t.r.act_on_app("starblazer", Act::Pause, "It is broken.", &t.moderator, None, 21).unwrap();
         assert_eq!(t.list(), json!([]));
@@ -489,8 +562,9 @@ mod tests {
         t.r.act_on_app("starblazer", Act::Ask, "", &t.dev, None, 15).unwrap();
         t.r.act_on_app("starblazer", Act::Approve, "", &t.boss, None, 15).unwrap();
         assert_eq!(t.list().as_array().unwrap().len(), 1);
+        assert_eq!(t.platforms(), ["ps5"]);
         t.r.verify_developer(&t.dev.uid, false, &t.boss, 16).unwrap();
-        assert_eq!(t.list(), json!([]));
+        assert_eq!((t.list(), t.platforms().len()), (json!([]), 0));
         assert_eq!(code(t.say(ps5("Other", ""))), "NOT_VERIFIED");
         t.say(ps5("", "")).unwrap();
     }

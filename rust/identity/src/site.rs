@@ -699,7 +699,7 @@ async fn whole(State(a): State<Accounts>, h: HeaderMap, Path(id): Path<String>, 
         "app": shown(&app), "mine": mine, "serverKeys": r.server_keys(&id)?, "testers": testers, "most": apps.testers,
         "history": r.app_history(&id, "")?, "appeals": appeals, "patches": r.patches(&id)?, "platformsOn": r.platforms_of(&id)?,
         "releases": r.releases(&id)?.filter(|s| !s.repo.is_empty()),
-        "extras": r.extras_of(&id)?,
+        "extras": r.extras_of(&id).unwrap_or_default(),
         "manifest": r.manifest_sent(&id)?.map(|m| json!({"sent": m.sent, "sha256": m.sha256})),
     });
     if !mine || operator {

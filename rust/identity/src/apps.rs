@@ -1104,7 +1104,12 @@ impl Registry {
     }
 
     fn apps_where(&self, clause: &str, p: impl Params) -> Done<Vec<App>> {
-        app_where(&self.db.lock().unwrap(), clause, p)
+        let mut apps = app_where(&self.db.lock().unwrap(), clause, p)?;
+        // As on the launcher's list of those.
+        for app in apps.iter_mut().filter(|a| !self.trusted(a)) {
+            app.platforms.retain(|p| !crate::extras::CONSOLES.contains(&p.as_str()));
+        }
+        Ok(apps)
     }
 
     pub fn app(&self, id: &str) -> Done<Option<App>> {
