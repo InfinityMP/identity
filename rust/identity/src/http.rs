@@ -1173,7 +1173,8 @@ struct FriendsQuery {
     detail: Option<u8>,
 }
 
-/// What of the friends' [`Activity::detail`] changes is looked at while a long poll waits: not more often.
+/// A long poll that finds nothing new but what friends do in their games ([`Activity::detail`]) answers this late at the
+/// earliest: with many friends there is always something.
 const DETAIL_LOOK_MS: u64 = 5_000;
 
 /// How long a friends long-poll waits for a change.
@@ -1187,6 +1188,21 @@ fn friends_cursor(answer: &serde_json::Value) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     answer.to_string().hash(&mut h);
     h.finish() & ((1u64 << 53) - 1)
+}
+
+/// The same of an answer with the friends' details: its upper bits are a fingerprint of all the rest ([`but_details`]).
+fn cursor_with_details(answer: &serde_json::Value) -> u64 {
+    let mut rest = answer.clone();
+    for f in rest["friends"].as_array_mut().into_iter().flatten().filter_map(|f| f.as_object_mut()) {
+        f.remove("detail");
+    }
+    (friends_cursor(&rest) >> DETAIL_BITS << DETAIL_BITS) | (friends_cursor(answer) & ((1 << DETAIL_BITS) - 1))
+}
+
+const DETAIL_BITS: u32 = 22;
+
+fn but_details(cursor: u64) -> u64 {
+    cursor >> DETAIL_BITS
 }
 
 /// Friends with their state, and requests both ways. With `?since=<cursor>`
@@ -1209,12 +1225,17 @@ async fn friends_list(State(s): State<Accounts>, Query(q): Query<FriendsQuery>, 
         Ok(a) => a,
         Err(r) => return r,
     };
-    let mut cursor = friends_cursor(&answer);
+    let cursor_of = if detail { cursor_with_details } else { friends_cursor };
+    let mut cursor = cursor_of(&answer);
     if let Some(since) = q.since {
         // The server-wide counter says something changed somewhere; only this player's answer says whether it was
         // theirs. Built again only when the counter moved.
-        let until = s.now() + LONG_POLL_MS;
-        while cursor == since && s.now() < until {
+        let asked = s.now();
+        let until = asked + LONG_POLL_MS;
+        let too_soon = |cursor: u64| {
+            detail && but_details(cursor) == but_details(since) && s.now().saturating_sub(asked) < DETAIL_LOOK_MS
+        };
+        while (cursor == since || too_soon(cursor)) && s.now() < until {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             let (epoch, now) = (s.epoch(), s.now());
             if epoch != seen || (detail && now.saturating_sub(built) >= DETAIL_LOOK_MS && details() != seen_details) {
@@ -1223,7 +1244,7 @@ async fn friends_list(State(s): State<Accounts>, Query(q): Query<FriendsQuery>, 
                     Ok(a) => a,
                     Err(r) => return r,
                 };
-                cursor = friends_cursor(&answer);
+                cursor = cursor_of(&answer);
             }
         }
         // Keep the presence fresh across the wait.

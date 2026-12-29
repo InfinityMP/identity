@@ -312,8 +312,8 @@ friends answer says when the latest came (`"invited"`), so `GET /identity/v1/fri
 **What a game says to friends.** Two things, each a key and at most four numbers, `{"key": "raid", "params": {"members": 2, "of": 4}}`:
 `detail` beside what its player plays ("In a raid: 2 of 4"), and `say` with an invitation ("Ana needs a hand"). Friends get
 the first in `GET friends?detail=1`, and the second in `GET invites/waiting`; both are left out when there is none. Without
-`detail=1` there is never one: games that are out read a friend up to the first `}`. A long poll with it looks for a new
-`detail` every 5 seconds. The words are
+`detail=1` there is never one: games that are out read a friend up to the first `}`. A long poll that
+finds nothing new but a `detail` answers 5 seconds after it was asked at the earliest. The words are
 the app's own, in the file with its release's texts (`activity.raid`, `notice.rescue`), and the launcher fills the numbers and
 the player's name in. So no text that a player or a program makes up is ever shown.
 
@@ -876,7 +876,7 @@ server. What it then shows (boards, records, profile stats) is read from those f
 - `POST presence {"name", "pin", "quiet"}`: a launcher's sign-in. With `quiet` (optional; the answer has it too) it is one that waits in the tray: it opens
   the same calls and gets the same tokens, but friends don't see its player online, no count has them, and an activity set on it is ignored;
 - `PUT|DELETE presence/activity` `{"game", "server", "joinable", "detail"}`: what the player plays and where (a server in `[apps.moved]` is told by its new
-  address, the one in the lists); friends see `"state": "playing"` with those fields (`detail`: see "Keys that only play"), and `"gameName"` when the Identity
+  address, the one in the lists); friends see `"state": "playing"` with the first three (`detail`: see "Keys that only play"), and `"gameName"` when the Identity
   Provider's `[games]` table names that game (`starblazer = "Star Blazer"`): the operator's name, never the player's.
   A new game is named there, with no update of the other games' mods;
 - `POST tokens {"aud", "game", "appKey"}` (bearer: the launcher's presence token; `game` and `appKey` optional): an identity token for that

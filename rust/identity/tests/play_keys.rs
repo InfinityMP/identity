@@ -487,6 +487,44 @@ async fn friends_read_what_a_friend_does_in_a_game() {
     assert_eq!((&f["state"], f.get("detail")), (&json!("playing"), None), "{f}");
 }
 
+/// Friends who do something new all the time end a wait after five seconds, not at once. Where one plays does at once.
+#[tokio::test]
+async fn a_wait_for_friends_does_not_end_at_once_for_a_detail() {
+    // Ten seconds go by in one.
+    let start = std::time::Instant::now();
+    let clock: identity::http::Clock = Arc::new(move || NOW_MS + start.elapsed().as_millis() as u64 * 10);
+    let i = idp_at(false, |p| p, clock.clone());
+    let ((ana, _), (bia, _)) = (i.player("Ana", ANA), i.player("Bia", BIA));
+    i.befriend("Ana", "Bia");
+    let (ana, bia) = (i.sign_in("Ana", &ana).await.unwrap(), i.sign_in("Bia", &bia).await.unwrap());
+    let (_, play) = i.play_key(&ana, "starblazer").await;
+    let game = i.sign_in("Ana", &play).await.unwrap();
+    let doing = async |server: &str, members: u32| {
+        let detail = json!({"key": "raid", "params": {"members": members}});
+        let body = json!({"game": "starblazer", "server": server, "joinable": true, "detail": detail});
+        assert_eq!(i.call("PUT", "/presence/activity", &game, body).await.0, StatusCode::NO_CONTENT);
+    };
+    let wait = async |ask: &str, since: u64| {
+        let from = clock();
+        let (_, v) = i.call("GET", &format!("/friends?{ask}since={since}"), &bia, Value::Null).await;
+        (v["cursor"].as_u64().unwrap(), v["friends"][0]["detail"]["params"]["members"].as_u64(), clock() - from)
+    };
+    doing("https://a.example.net", 1).await;
+    let ((all, _, _), (plain, _, _)) = (wait("detail=1&", 0).await, wait("", 0).await);
+    doing("https://a.example.net", 2).await;
+    let (next, members, took) = wait("detail=1&", all).await;
+    assert!(next != all && members == Some(2) && (5_000..20_000).contains(&took), "{took}");
+    doing("https://b.example.net", 3).await;
+    let (_, members, took) = wait("detail=1&", next).await;
+    assert!(members == Some(3) && took < 5_000, "{took}");
+    // Without the details there was one change: where.
+    let (moved, _, took) = wait("", plain).await;
+    assert!(moved != plain && took < 5_000, "{took}");
+    doing("https://b.example.net", 4).await;
+    let (same, _, took) = wait("", moved).await;
+    assert!(same == moved && took >= 25_000, "{took}");
+}
+
 /// An invitation says why, and such a one comes seldom.
 #[tokio::test]
 async fn a_call_to_friends_says_why_and_comes_seldom() {
