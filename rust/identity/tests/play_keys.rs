@@ -461,7 +461,7 @@ async fn friends_read_what_a_friend_does_in_a_game() {
     let game = i.sign_in("Ana", &play).await.unwrap();
     let raid = json!({"key": "raid", "params": {"members": 2, "of": 4}});
     let doing = |game: &str, detail: &Value| json!({"game": game, "server": "https://play.example.net", "joinable": true, "detail": detail});
-    let seen = async || i.call("GET", "/friends", &bia, Value::Null).await.1["friends"][0].clone();
+    let seen = async || i.call("GET", "/friends?detail=1", &bia, Value::Null).await.1["friends"][0].clone();
 
     // By either id of the game.
     for id in ["starblazer", "starblazermp"] {
@@ -469,6 +469,9 @@ async fn friends_read_what_a_friend_does_in_a_game() {
         let f = seen().await;
         assert_eq!((&f["game"], &f["detail"]), (&json!("starblazer"), &raid), "{f}");
     }
+    // The games that are out read a friend up to the first closing brace: whoever does not ask gets nothing in there.
+    let plain = i.call("GET", "/friends?accounts=1", &bia, Value::Null).await.1["friends"][0].clone();
+    assert!(plain["name"] == "Ana" && plain.as_object().unwrap().values().all(|v| !v.is_object()), "{plain}");
     let (st, _) = i.call("PUT", "/presence/activity", &game, json!({"game": "starblazer", "server": "https://play.example.net"})).await;
     assert_eq!((st, seen().await.get("detail")), (StatusCode::NO_CONTENT, None), "each one replaces all of the one before");
 
@@ -484,7 +487,7 @@ async fn friends_read_what_a_friend_does_in_a_game() {
     assert_eq!((&f["state"], f.get("detail")), (&json!("playing"), None), "{f}");
 }
 
-/// An invitation says why: to one friend as often as any, to all of them seldom.
+/// An invitation says why, and such a one comes seldom.
 #[tokio::test]
 async fn a_call_to_friends_says_why_and_comes_seldom() {
     let now = Arc::new(std::sync::atomic::AtomicU64::new(NOW_MS));
@@ -505,11 +508,11 @@ async fn a_call_to_friends_says_why_and_comes_seldom() {
 
     assert_eq!(send(&game, call(json!([]), &help)).await.0, 200);
     assert_eq!(said().await, Some(help.clone()));
-    // A second one, or one to many by name, waits. One friend, or an invitation that says nothing, does not.
-    for to in [json!([]), json!(["Bia", "Cid"])] {
+    // A second one waits, whomever it is to, and however often it is tried. An invitation that says nothing does not.
+    for n in 0..70 {
+        let to = if n % 2 == 0 { json!([]) } else { json!(["Bia"]) };
         assert_eq!(send(&game, call(to, &help)).await.0, 429);
     }
-    assert_eq!(send(&game, call(json!(["Bia"]), &help)).await.0, 200);
     assert_eq!(send(&game, json!({"data": "01", "game": "starblazer"})).await.0, 200);
     assert_eq!(said().await, None, "the later one stands for the earlier");
     assert_eq!(send(&game, call(json!(["Bia"]), &json!({"key": "Help me"}))).await, (400, "SAY_INVALID".into()));

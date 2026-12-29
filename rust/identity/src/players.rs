@@ -138,7 +138,7 @@ fn answer(a: &Accounts, me: &Who, name: &str) -> Response {
         Value::Null
     } else if relation == Relation::Owner {
         // The owner's own list: what the friends API shows them, each friend's state and game.
-        match friends_answer(a, me, faces) {
+        match friends_answer(a, me, faces, false) {
             Ok(v) => Value::Array(
                 v["friends"]
                     .as_array()

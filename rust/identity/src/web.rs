@@ -117,7 +117,7 @@ async fn friends(State(a): State<Accounts>, h: HeaderMap, Query(q): Query<Discor
     if let Err(w) = a.limiter().lock().unwrap().take(&format!("webfget:{}", who.key), limits::FRIENDS_GET_PER_TOKEN, a.now()) {
         return too_many(w);
     }
-    match friends_answer(&a, &who, Faces::Both) {
+    match friends_answer(&a, &who, Faces::Both, false) {
         Ok(mut answer) => {
             answer["name"] = json!(who.name);
             no_store(answer)

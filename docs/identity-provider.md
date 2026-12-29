@@ -311,7 +311,9 @@ friends answer says when the latest came (`"invited"`), so `GET /identity/v1/fri
 
 **What a game says to friends.** Two things, each a key and at most four numbers, `{"key": "raid", "params": {"members": 2, "of": 4}}`:
 `detail` beside what its player plays ("In a raid: 2 of 4"), and `say` with an invitation ("Ana needs a hand"). Friends get
-the first in `GET friends`, and the second in `GET invites/waiting`; both are left out when there is none. The words are
+the first in `GET friends?detail=1`, and the second in `GET invites/waiting`; both are left out when there is none. Without
+`detail=1` there is never one: games that are out read a friend up to the first `}`. A long poll with it looks for a new
+`detail` every 5 seconds. The words are
 the app's own, in the file with its release's texts (`activity.raid`, `notice.rescue`), and the launcher fills the numbers and
 the player's name in. So no text that a player or a program makes up is ever shown.
 
@@ -320,8 +322,8 @@ the player's name in. So no text that a player or a program makes up is ever sho
 - They are taken only from a sign-in with a play key for that one game, so `game` beside them is the app they are read in. From any
   other sign-in they are left out, and the rest counts.
 - Each `PUT presence/activity` replaces all of the one before: without `detail`, there is none any more.
-- An invitation with `say` to more than one friend (`to` empty: all of them) goes out once a minute and 6 times an hour at most, then
-  `429`. A game sends one only for something its player does on purpose.
+- An invitation with `say` goes out once a minute and 6 times an hour at most, to one friend or (`to` empty) to all, then
+  `429`, which counts for nothing. A game sends one only for something its player does on purpose.
 
 A version of the Identity Provider from before play keys takes none of them (they are kept apart from the device keys), so
 going back to one signs games out and gives nobody more than they had.

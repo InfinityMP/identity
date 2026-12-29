@@ -89,6 +89,8 @@ impl Activity {
 pub struct Presence {
     tokens: HashMap<String, Entry>,
     changes: u64,
+    /// Changes of what somebody does in a game, and of nothing else: they are many, and few are told them.
+    details: u64,
 }
 
 pub struct Who {
@@ -165,8 +167,10 @@ impl Presence {
     pub fn set_activity(&mut self, token: &str, activity: Option<Activity>) -> bool {
         let Some(e) = self.tokens.get_mut(token) else { return false };
         if !e.quiet && e.activity != activity {
+            let but = |a: &Option<Activity>| a.clone().map(|a| Activity { detail: None, ..a });
+            let more = if but(&e.activity) == but(&activity) { &mut self.details } else { &mut self.changes };
+            *more += 1;
             e.activity = activity;
-            self.changes += 1;
         }
         true
     }
@@ -215,6 +219,11 @@ impl Presence {
 
     pub fn changes(&self) -> u64 {
         self.changes
+    }
+
+    /// Of the details alone, beside [`Self::changes`].
+    pub fn detail_changes(&self) -> u64 {
+        self.details
     }
 
     pub fn count(&self) -> usize {
@@ -312,9 +321,12 @@ mod tests {
         p.set_activity(&t, Some(raid(1)));
         let c = p.changes();
         p.set_activity(&t, Some(raid(2)));
-        assert_eq!((p.changes(), p.activity("ana", 1)), (c + 1, Some(&raid(2))));
+        assert_eq!((p.detail_changes(), p.activity("ana", 1)), (1, Some(&raid(2))));
         p.set_activity(&t, Some(Activity { detail: None, ..raid(2) }));
-        assert_eq!((p.changes(), p.activity("ana", 1).unwrap().detail.as_ref()), (c + 2, None), "one without it takes it back");
+        assert_eq!((p.detail_changes(), p.activity("ana", 1).unwrap().detail.as_ref()), (2, None), "one without it takes it back");
+        assert_eq!(p.changes(), c, "whoever isn't told the details hears nothing");
+        p.set_activity(&t, Some(Activity { joinable: false, ..raid(3) }));
+        assert_eq!((p.changes(), p.detail_changes()), (c + 1, 2));
     }
 
     #[test]

@@ -1169,7 +1169,12 @@ struct FriendsQuery {
     since: Option<u64>,
     /// 1: each friend's account id too, as `uid`.
     accounts: Option<u8>,
+    /// 1: what each friend does in their game too, as `detail`.
+    detail: Option<u8>,
 }
+
+/// What of the friends' [`Activity::detail`] changes is looked at while a long poll waits: not more often.
+const DETAIL_LOOK_MS: u64 = 5_000;
 
 /// How long a friends long-poll waits for a change.
 const LONG_POLL_MS: u64 = 25_000;
@@ -1187,7 +1192,8 @@ fn friends_cursor(answer: &serde_json::Value) -> u64 {
 /// Friends with their state, and requests both ways. With `?since=<cursor>`
 /// from the last answer, waits (up to 25 s) until this player's list changes or an invitation comes (`invited`, when).
 /// `?accounts=1` gives each friend's account id (`uid`) too: what a game knows
-/// them by when they meet in it.
+/// them by when they meet in it. `?detail=1` gives what each does in their game: only to whoever asks, as the games that are out
+/// read a friend up to the first closing brace.
 async fn friends_list(State(s): State<Accounts>, Query(q): Query<FriendsQuery>, h: HeaderMap) -> Response {
     let (token, who) = match member(&s, &h) {
         Ok(x) => x,
@@ -1196,8 +1202,10 @@ async fn friends_list(State(s): State<Accounts>, Query(q): Query<FriendsQuery>, 
     if let Err(w) = s.limiter.lock().unwrap().take(&format!("fget:{token}"), limits::FRIENDS_GET_PER_TOKEN, s.now()) {
         return too_many(w);
     }
-    let mut seen = s.epoch();
-    let mut answer = match friends_of(&s, &who, q.accounts == Some(1)) {
+    let (accounts, detail) = (q.accounts == Some(1), q.detail == Some(1));
+    let details = || s.presence.lock().unwrap().detail_changes();
+    let (mut seen, mut seen_details, mut built) = (s.epoch(), details(), s.now());
+    let mut answer = match friends_of(&s, &who, accounts, detail) {
         Ok(a) => a,
         Err(r) => return r,
     };
@@ -1208,10 +1216,10 @@ async fn friends_list(State(s): State<Accounts>, Query(q): Query<FriendsQuery>, 
         let until = s.now() + LONG_POLL_MS;
         while cursor == since && s.now() < until {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let epoch = s.epoch();
-            if epoch != seen {
-                seen = epoch;
-                answer = match friends_of(&s, &who, q.accounts == Some(1)) {
+            let (epoch, now) = (s.epoch(), s.now());
+            if epoch != seen || (detail && now.saturating_sub(built) >= DETAIL_LOOK_MS && details() != seen_details) {
+                (seen, seen_details, built) = (epoch, details(), now);
+                answer = match friends_of(&s, &who, accounts, detail) {
                     Ok(a) => a,
                     Err(r) => return r,
                 };
@@ -1225,10 +1233,10 @@ async fn friends_list(State(s): State<Accounts>, Query(q): Query<FriendsQuery>, 
     no_store(answer)
 }
 
-/// [`friends_answer`], with the friends' account ids when asked for.
+/// [`friends_answer`], with the friends' account ids, and with what they do, when asked for.
 #[allow(clippy::result_large_err)]
-fn friends_of(s: &Accounts, who: &Who, accounts: bool) -> Result<serde_json::Value, Response> {
-    let mut answer = friends_answer(s, who, s.faces_for(who))?;
+fn friends_of(s: &Accounts, who: &Who, accounts: bool, detail: bool) -> Result<serde_json::Value, Response> {
+    let mut answer = friends_answer(s, who, s.faces_for(who), detail)?;
     if accounts {
         let uid = s.registry.uid_signed_in(&who.name, &who.pin_hash).unwrap_or_default();
         let ids: std::collections::HashMap<String, String> =
@@ -1242,9 +1250,9 @@ fn friends_of(s: &Accounts, who: &Who, accounts: bool) -> Result<serde_json::Val
     Ok(answer)
 }
 
-/// What a friends answer shows, without its cursor.
+/// What a friends answer shows, without its cursor. `detail`: with what each does in their game.
 #[allow(clippy::result_large_err)]
-pub(crate) fn friends_answer(s: &Accounts, who: &Who, faces: crate::pictures::Faces) -> Result<serde_json::Value, Response> {
+pub(crate) fn friends_answer(s: &Accounts, who: &Who, faces: crate::pictures::Faces, detail: bool) -> Result<serde_json::Value, Response> {
     let lists = s.registry.friend_lists(&who.name).map_err(registry_error)?;
     let now = s.now();
     // The seats' states first, then the presences: no two locks held at once.
@@ -1278,8 +1286,8 @@ pub(crate) fn friends_answer(s: &Accounts, who: &Who, faces: crate::pictures::Fa
                 }
                 v["server"] = json!(a.server);
                 v["joinable"] = json!(a.joinable);
-                if let Some(detail) = &a.detail {
-                    v["detail"] = json!(detail);
+                if let Some(does) = a.detail.as_ref().filter(|_| detail) {
+                    v["detail"] = json!(does);
                 }
             }
             let rank = match state { "playing" => 0, "online" => 1, _ => 2 };
@@ -1343,9 +1351,6 @@ async fn invite_send(State(s): State<Accounts>, h: HeaderMap, Json(b): Json<Invi
         Err(r) => return r,
     };
     let now = s.now();
-    if let Err(w) = s.limiter.lock().unwrap().take(&format!("invite:{}", who.key), limits::INVITE_PER_NAME, now) {
-        return too_many(w);
-    }
     if b.data.is_empty() || b.data.len() > INVITE_MAX_HEX || !b.data.bytes().all(|c| c.is_ascii_hexdigit()) {
         return (StatusCode::BAD_REQUEST, "data: hex, at most 512 bytes").into_response();
     }
@@ -1359,18 +1364,20 @@ async fn invite_send(State(s): State<Accounts>, h: HeaderMap, Json(b): Json<Invi
     if let Err(r) = plays(&s, &who, game.as_deref()) {
         return r;
     }
-    // One word to many friends is told by each of their launchers: seldom, and by a count of its own.
-    if b.say.is_some() && b.to.len() != 1 {
-        let (key, mut l) = (format!("call:{}", who.key), s.limiter.lock().unwrap());
-        let (minute, hour) = (format!("{key}:minute"), format!("{key}:hour"));
-        let wait = l.wait_ms(&minute, limits::CALL_PER_MINUTE, now).max(l.wait_ms(&hour, limits::CALL_PER_HOUR, now));
+    // One that says why, a call for help say, is told by each friend's launcher: seldom, and by a count of its own. To one friend
+    // too, or a call to all of them would go out one by one.
+    let say = b.say.filter(|_| game.as_deref().is_some_and(|g| speaks_for(&s, &who, g)));
+    let counts = [("", limits::INVITE_PER_NAME), (":call:minute", limits::CALL_PER_MINUTE), (":call:hour", limits::CALL_PER_HOUR)];
+    let counts = &counts[..if say.is_some() { 3 } else { 1 }];
+    {
+        let mut l = s.limiter.lock().unwrap();
+        let key = |of: &str| format!("invite:{}{of}", who.key);
+        let wait = counts.iter().map(|(of, limit)| l.wait_ms(&key(of), *limit, now)).max().unwrap_or(0);
         if wait > 0 {
             return too_many(wait);
         }
-        l.record(&minute, limits::CALL_PER_MINUTE, now);
-        l.record(&hour, limits::CALL_PER_HOUR, now);
+        counts.iter().for_each(|(of, limit)| l.record(&key(of), *limit, now));
     }
-    let say = b.say.filter(|_| game.as_deref().is_some_and(|g| speaks_for(&s, &who, g)));
     let friends = match s.registry.friend_lists(&who.name) {
         Ok(l) => l.friends,
         Err(e) => return registry_error(e),
@@ -1386,7 +1393,8 @@ async fn invite_send(State(s): State<Accounts>, h: HeaderMap, Json(b): Json<Invi
         // A new invitation replaces the sender's last one to the same game.
         q.retain(|i| !(i.from == who.name && i.game == game) && now.saturating_sub(i.at) < INVITE_TTL_MS);
         q.push(Invite { from: who.name.clone(), game: game.clone(), data: b.data.to_ascii_lowercase(), say: say.clone(), at: now });
-        q.truncate(16);
+        // The oldest makes room.
+        q.drain(..q.len().saturating_sub(16));
     }
     s.friends_changed(); // ends the recipients' wait for a change of their friends list
     no_store(json!({"sent": wanted}))
