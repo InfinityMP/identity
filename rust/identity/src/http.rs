@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::discord::DiscordLinks;
 use crate::limits::{self, Limiter};
-use crate::presence::{valid_game, Activity, Presence, Who};
+use crate::presence::{valid_game, Activity, Note, Presence, Who};
 use crate::privacy::Policy;
 use crate::registry::{Registry, RegistryError};
 
@@ -34,6 +34,8 @@ struct Invite {
     game: Option<String>,
     /// The game's own invitation data, hex.
     data: String,
+    /// Why, for the launcher to say.
+    say: Option<Note>,
     at: u64,
 }
 
@@ -1040,7 +1042,7 @@ async fn activity_set(State(s): State<Accounts>, h: HeaderMap, Json(mut a): Json
         return too_many(w);
     }
     if !a.is_valid() {
-        return error(StatusCode::BAD_REQUEST, "ACTIVITY_INVALID", "game: 1-24 of a-z 0-9 -; server: http(s)://host[:port]");
+        return error(StatusCode::BAD_REQUEST, "ACTIVITY_INVALID", format!("game: 1-24 of a-z 0-9 -; server: http(s)://host[:port]; detail: {}", Note::RULE));
     }
     a.game = s.game_id(a.game);
     // A released game names its server by the address it knows; friends look for it in the lists, which have the new one.
@@ -1050,6 +1052,7 @@ async fn activity_set(State(s): State<Accounts>, h: HeaderMap, Json(mut a): Json
     if let Err(r) = plays(&s, &who, Some(&a.game)) {
         return r;
     }
+    a.detail = a.detail.filter(|_| speaks_for(&s, &who, &a.game));
     s.presence.lock().unwrap().set_activity(&token, Some(a));
     StatusCode::NO_CONTENT.into_response()
 }
@@ -1124,6 +1127,13 @@ pub(crate) fn plays(s: &Accounts, who: &Who, game: Option<&str>) -> Result<(), R
         _ => Ok(()),
     }
 }
+
+/// Whether this sign-in is known to be `game`'s, by a play key made for it alone. What a game says to friends ([`Note`]) is
+/// read in the texts of that very app, so it is left out when anybody else says it.
+fn speaks_for(s: &Accounts, who: &Who, game: &str) -> bool {
+    s.only_game(&who.pin_hash).as_deref() == Some(game)
+}
+
 /// The presence behind the bearer token, still bound to the profile's
 /// current PIN; else 401 (sign in again).
 #[allow(clippy::result_large_err)]
@@ -1268,6 +1278,9 @@ pub(crate) fn friends_answer(s: &Accounts, who: &Who, faces: crate::pictures::Fa
                 }
                 v["server"] = json!(a.server);
                 v["joinable"] = json!(a.joinable);
+                if let Some(detail) = &a.detail {
+                    v["detail"] = json!(detail);
+                }
             }
             let rank = match state { "playing" => 0, "online" => 1, _ => 2 };
             (rank, name, v)
@@ -1305,7 +1318,8 @@ struct FriendBody {
 
 /// A game invitation (the game's invitation data, hex) to some friends, or to every
 /// friend when `to` is empty. Only friends receive it; it waits for them up to `INVITE_TTL_MS`.
-/// `game` names the game it is for: only that game takes it ([`invites_take`]).
+/// `game` names the game it is for: only that game takes it ([`invites_take`]). `say`: why, for the launcher to tell
+/// ([`invites_waiting`]), such as a call for help.
 #[derive(Deserialize)]
 struct InviteBody {
     #[serde(default)]
@@ -1313,6 +1327,8 @@ struct InviteBody {
     data: String,
     #[serde(default)]
     game: Option<String>,
+    #[serde(default)]
+    say: Option<Note>,
 }
 
 fn game_invalid() -> Response {
@@ -1336,10 +1352,25 @@ async fn invite_send(State(s): State<Accounts>, h: HeaderMap, Json(b): Json<Invi
     if b.game.as_deref().is_some_and(|g| !valid_game(g)) {
         return game_invalid();
     }
+    if b.say.as_ref().is_some_and(|n| !n.is_valid()) {
+        return error(StatusCode::BAD_REQUEST, "SAY_INVALID", Note::RULE);
+    }
     let game = b.game.map(|g| s.game_id(g));
     if let Err(r) = plays(&s, &who, game.as_deref()) {
         return r;
     }
+    // One word to many friends is told by each of their launchers: seldom, and by a count of its own.
+    if b.say.is_some() && b.to.len() != 1 {
+        let (key, mut l) = (format!("call:{}", who.key), s.limiter.lock().unwrap());
+        let (minute, hour) = (format!("{key}:minute"), format!("{key}:hour"));
+        let wait = l.wait_ms(&minute, limits::CALL_PER_MINUTE, now).max(l.wait_ms(&hour, limits::CALL_PER_HOUR, now));
+        if wait > 0 {
+            return too_many(wait);
+        }
+        l.record(&minute, limits::CALL_PER_MINUTE, now);
+        l.record(&hour, limits::CALL_PER_HOUR, now);
+    }
+    let say = b.say.filter(|_| game.as_deref().is_some_and(|g| speaks_for(&s, &who, g)));
     let friends = match s.registry.friend_lists(&who.name) {
         Ok(l) => l.friends,
         Err(e) => return registry_error(e),
@@ -1354,7 +1385,7 @@ async fn invite_send(State(s): State<Accounts>, h: HeaderMap, Json(b): Json<Invi
         let q = inv.entry(crate::names::key(f)).or_default();
         // A new invitation replaces the sender's last one to the same game.
         q.retain(|i| !(i.from == who.name && i.game == game) && now.saturating_sub(i.at) < INVITE_TTL_MS);
-        q.push(Invite { from: who.name.clone(), game: game.clone(), data: b.data.to_ascii_lowercase(), at: now });
+        q.push(Invite { from: who.name.clone(), game: game.clone(), data: b.data.to_ascii_lowercase(), say: say.clone(), at: now });
         q.truncate(16);
     }
     s.friends_changed(); // ends the recipients' wait for a change of their friends list
@@ -1395,7 +1426,8 @@ async fn invites_take(State(s): State<Accounts>, Query(q): Query<InvitesQuery>, 
 
 /// Which invitations wait for the caller, in every game: `{"invites": [{"from", "game", "gameName", "at"}]}`, the
 /// latest first. They stay for their games to take, and what they carry is not told: for a launcher that says "Ana
-/// invites you to Star Blazer" and starts that game. One sent by a client that names no game is left out.
+/// invites you to Star Blazer" and starts that game. One sent by a client that names no game is left out. `say` is there
+/// when the game said why.
 async fn invites_waiting(State(s): State<Accounts>, h: HeaderMap) -> Response {
     let (token, who) = match member(&s, &h) {
         Ok(x) => x,
@@ -1414,7 +1446,13 @@ async fn invites_waiting(State(s): State<Accounts>, h: HeaderMap) -> Response {
         .filter(|i| now.saturating_sub(i.at) < INVITE_TTL_MS)
         .filter_map(|i| Some((i, i.game.as_ref()?)))
         .filter(|(_, game)| only.as_ref().is_none_or(|o| o == *game))
-        .map(|(i, game)| (i.at, json!({"from": i.from, "game": game, "gameName": s.game_name(game), "at": i.at})))
+        .map(|(i, game)| {
+            let mut v = json!({"from": i.from, "game": game, "gameName": s.game_name(game), "at": i.at});
+            if let Some(say) = &i.say {
+                v["say"] = json!(say);
+            }
+            (i.at, v)
+        })
         .collect();
     drop(inv);
     list.sort_by_key(|(at, _)| std::cmp::Reverse(*at));

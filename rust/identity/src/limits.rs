@@ -11,6 +11,7 @@
 //! | friend requests    | profile    | 20 per hour (sent; refused ones count only in the next row) |
 //! | friend request tries | profile  | 60 per hour    |
 //! | game invitations   | profile    | 60 per hour    |
+//! | calls to many friends | profile | 1 per minute and 6 per hour (within the row above) |
 //! | friend answers     | profile    | 120 per hour   |
 //! | friends reads      | presence   | 120 per minute |
 //! | poll / heartbeat   | session    | 60 per minute  |
@@ -61,6 +62,9 @@ pub const FRIEND_ADD_PER_NAME: Limit = Limit { max: 20, window_ms: 3_600_000 };
 pub const FRIEND_TRY_PER_NAME: Limit = Limit { max: 60, window_ms: 3_600_000 };
 /// Game invitations: their own count, so inviting never uses up "Add a friend".
 pub const INVITE_PER_NAME: Limit = Limit { max: 60, window_ms: 3_600_000 };
+/// An invitation that says why, to more than one friend: a call for help, say.
+pub const CALL_PER_MINUTE: Limit = Limit { max: 1, window_ms: 60_000 };
+pub const CALL_PER_HOUR: Limit = Limit { max: 6, window_ms: 3_600_000 };
 pub const FRIEND_ACT_PER_NAME: Limit = Limit { max: 120, window_ms: 3_600_000 };
 pub const FRIENDS_GET_PER_TOKEN: Limit = Limit { max: 120, window_ms: 60_000 };
 pub const POLL_PER_SESSION: Limit = Limit { max: 60, window_ms: 60_000 };

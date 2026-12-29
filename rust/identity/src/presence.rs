@@ -50,6 +50,27 @@ pub struct Activity {
     pub server: String,
     #[serde(default)]
     pub joinable: bool,
+    /// What they do in it, for friends to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Note>,
+}
+
+/// Something a game says to its player's friends: the key of a text, and the numbers that go into it. The words themselves
+/// are in the release of the game's app, so none that a game or a player makes up reaches anybody.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Note {
+    pub key: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, u32>,
+}
+
+impl Note {
+    pub const RULE: &str = "key: 1-24 of a-z 0-9 -; params: at most 4, named the same way and never \"player\", each a whole number from 0 to 9999";
+
+    /// `player` is whom the launcher puts there itself.
+    pub fn is_valid(&self) -> bool {
+        valid_game(&self.key) && self.params.len() <= 4 && self.params.iter().all(|(name, n)| valid_game(name) && name != "player" && *n <= 9999)
+    }
 }
 
 /// A game id (its product id, e.g. `starblazer`): 1-24 of `[a-z0-9-]`.
@@ -58,9 +79,9 @@ pub fn valid_game(game: &str) -> bool {
 }
 
 impl Activity {
-    /// A game is a [`valid_game`]; a server, a URL `crate::token::valid_audience` takes.
+    /// A game is a [`valid_game`]; a server, a URL `crate::token::valid_audience` takes; what they do, a [`Note`] by its rule.
     pub fn is_valid(&self) -> bool {
-        valid_game(&self.game) && crate::token::valid_audience(&self.server)
+        valid_game(&self.game) && crate::token::valid_audience(&self.server) && self.detail.as_ref().is_none_or(Note::is_valid)
     }
 }
 
@@ -222,7 +243,7 @@ mod tests {
         let c = p.changes();
         let tray = p.enter("Ana", "h", true, 0);
         assert_eq!(p.touch(&tray, 1).unwrap().name, "Ana");
-        assert!(p.set_activity(&tray, Some(Activity { game: "starblazer".into(), server: "https://play.example.net".into(), joinable: true })));
+        assert!(p.set_activity(&tray, Some(Activity { game: "starblazer".into(), server: "https://play.example.net".into(), joinable: true, detail: None })));
         assert_eq!((p.online("ana", 1), p.activity("ana", 1), p.totals(1).0, p.changes()), (false, None, 0, c));
         // The window opens, and goes to the tray again.
         let window = p.sign_in("Ana", "h", 2);
@@ -249,13 +270,13 @@ mod tests {
     fn activity_is_the_latest_presence_s_and_tells_friends() {
         let mut p = Presence::default();
         let (pc, deck) = (p.sign_in("Ana", "h", 0), p.sign_in("Ana", "h", 1));
-        let sf = Activity { game: "starblazer".into(), server: "https://play.example.net:8001".into(), joinable: true };
+        let sf = Activity { game: "starblazer".into(), server: "https://play.example.net:8001".into(), joinable: true, detail: None };
         let c = p.changes();
         assert!(p.set_activity(&pc, Some(sf.clone())));
         assert_eq!((p.activity("ana", 2), p.changes()), (Some(&sf), c + 1));
         assert!(p.set_activity(&pc, Some(sf.clone())));
         assert_eq!(p.changes(), c + 1, "the same activity again is no change");
-        let mk = Activity { game: "moonracer".into(), server: "https://play.example.net:8000".into(), joinable: false };
+        let mk = Activity { game: "moonracer".into(), server: "https://play.example.net:8000".into(), joinable: false, detail: None };
         p.set_activity(&deck, Some(mk.clone()));
         p.touch(&deck, 10);
         assert_eq!(p.activity("ana", 10), Some(&mk), "the most recently seen presence's");
@@ -268,9 +289,38 @@ mod tests {
     }
 
     #[test]
+    fn a_note_is_a_key_and_a_few_numbers() {
+        let note = |key: &str, params: &[(&str, u32)]| Note { key: key.into(), params: params.iter().map(|(n, v)| (n.to_string(), *v)).collect() };
+        for good in [note("raid", &[]), note("raid-2", &[("members", 2), ("of", 4), ("wave", 0), ("left", 9999)])] {
+            assert!(good.is_valid(), "{good:?}");
+        }
+        let five = [("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 1)];
+        for bad in [note("", &[]), note("In a raid", &[]), note(&"a".repeat(25), &[]), note("raid", &[("Members", 1)]), note("raid", &[("player", 1)]), note("raid", &[("n", 10_000)]), note("raid", &five)] {
+            assert!(!bad.is_valid(), "{bad:?}");
+        }
+        // Numbers are whole ones, and nothing else is a number.
+        for bad in [r#"{"key":"raid","params":{"n":-1}}"#, r#"{"key":"raid","params":{"n":1.5}}"#, r#"{"key":"raid","params":{"n":"hello"}}"#, r#"{"params":{}}"#] {
+            assert!(serde_json::from_str::<Note>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn what_they_do_changes_with_each_word_of_it() {
+        let mut p = Presence::default();
+        let t = p.sign_in("Ana", "h", 0);
+        let raid = |n| Activity { game: "starblazer".into(), server: "https://play.example.net".into(), joinable: true, detail: Some(Note { key: "raid".into(), params: [("members".into(), n)].into() }) };
+        p.set_activity(&t, Some(raid(1)));
+        let c = p.changes();
+        p.set_activity(&t, Some(raid(2)));
+        assert_eq!((p.changes(), p.activity("ana", 1)), (c + 1, Some(&raid(2))));
+        p.set_activity(&t, Some(Activity { detail: None, ..raid(2) }));
+        assert_eq!((p.changes(), p.activity("ana", 1).unwrap().detail.as_ref()), (c + 2, None), "one without it takes it back");
+    }
+
+    #[test]
     fn totals_count_a_profile_once_by_its_latest_activity() {
         let mut p = Presence::default();
-        let play = |game: &str| Some(Activity { game: game.into(), server: "https://play.example.net".into(), joinable: false });
+        let play = |game: &str| Some(Activity { game: game.into(), server: "https://play.example.net".into(), joinable: false, detail: None });
         let (pc, deck) = (p.sign_in("Ana", "h", 0), p.sign_in("ana", "h", 5));
         p.sign_in("Bia", "h", 5);
         p.set_activity(&pc, play("moonracer"));

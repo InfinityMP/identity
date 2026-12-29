@@ -304,10 +304,24 @@ signed its player in asks for a **play key**, and hands the games that one:
   ends one, and those it made; a game may end its own. A gamertag holds 8 for one game and 128 in all, and one more drops the
   one unused the longest. Those that a launcher made count apart, 128 for each launcher: they push out nobody else's.
 
-`GET /identity/v1/invites/waiting` is for that launcher too: `{"invites": [{"from", "game", "gameName", "at"}]}`, who
+`GET /identity/v1/invites/waiting` is for that launcher too: `{"invites": [{"from", "game", "gameName", "at", "say"}]}`, who
 invites the player to which game. It takes none of them, and says nothing of what they carry: the game does that. The
 friends answer says when the latest came (`"invited"`), so `GET /identity/v1/friends?since=` answers as one comes. And
 `GET /identity/v1/friends?accounts=1` gives each friend's account id as `uid`, for a game that knows its players by account.
+
+**What a game says to friends.** Two things, each a key and at most four numbers, `{"key": "raid", "params": {"members": 2, "of": 4}}`:
+`detail` beside what its player plays ("In a raid: 2 of 4"), and `say` with an invitation ("Ana needs a hand"). Friends get
+the first in `GET friends`, and the second in `GET invites/waiting`; both are left out when there is none. The words are
+the app's own, in the file with its release's texts (`activity.raid`, `notice.rescue`), and the launcher fills the numbers and
+the player's name in. So no text that a player or a program makes up is ever shown.
+
+- `key`, and the names of the numbers: 1 to 24 of `a-z 0-9 -`, no number called `player`. The numbers: whole, 0 to 9999. Anything else is
+  `400 ACTIVITY_INVALID` or `400 SAY_INVALID`.
+- They are taken only from a sign-in with a play key for that one game, so `game` beside them is the app they are read in. From any
+  other sign-in they are left out, and the rest counts.
+- Each `PUT presence/activity` replaces all of the one before: without `detail`, there is none any more.
+- An invitation with `say` to more than one friend (`to` empty: all of them) goes out once a minute and 6 times an hour at most, then
+  `429`. A game sends one only for something its player does on purpose.
 
 A version of the Identity Provider from before play keys takes none of them (they are kept apart from the device keys), so
 going back to one signs games out and gives nobody more than they had.
@@ -859,8 +873,8 @@ server. What it then shows (boards, records, profile stats) is read from those f
   with its own token (`[identity] stats_token_file`), which opens nothing else;
 - `POST presence {"name", "pin", "quiet"}`: a launcher's sign-in. With `quiet` (optional; the answer has it too) it is one that waits in the tray: it opens
   the same calls and gets the same tokens, but friends don't see its player online, no count has them, and an activity set on it is ignored;
-- `PUT|DELETE presence/activity` `{"game", "server", "joinable"}`: what the player plays and where (a server in `[apps.moved]` is told by its new
-  address, the one in the lists); friends see `"state": "playing"` with those three fields, and `"gameName"` when the Identity
+- `PUT|DELETE presence/activity` `{"game", "server", "joinable", "detail"}`: what the player plays and where (a server in `[apps.moved]` is told by its new
+  address, the one in the lists); friends see `"state": "playing"` with those fields (`detail`: see "Keys that only play"), and `"gameName"` when the Identity
   Provider's `[games]` table names that game (`starblazer = "Star Blazer"`): the operator's name, never the player's.
   A new game is named there, with no update of the other games' mods;
 - `POST tokens {"aud", "game", "appKey"}` (bearer: the launcher's presence token; `game` and `appKey` optional): an identity token for that

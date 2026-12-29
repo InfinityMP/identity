@@ -42,6 +42,10 @@ fn issuer() -> Issuer {
 
 /// An Identity Provider with Discord required; `only_there`: accounts change on the site alone.
 fn idp(only_there: bool, change: impl FnOnce(Provider) -> Provider) -> Idp {
+    idp_at(only_there, change, Arc::new(|| NOW_MS))
+}
+
+fn idp_at(only_there: bool, change: impl FnOnce(Provider) -> Provider, clock: identity::http::Clock) -> Idp {
     let links = DiscordLinks {
         token: BOT.into(),
         invite_url: Some("https://discord.gg/example".into()),
@@ -50,7 +54,7 @@ fn idp(only_there: bool, change: impl FnOnce(Provider) -> Provider) -> Idp {
         changes_only_here: only_there,
         ..DiscordLinks::default()
     };
-    let accounts = Accounts::new(Registry::open(None, &[], 365).unwrap(), None, Arc::new(|| NOW_MS), Arc::new(NoSeats))
+    let accounts = Accounts::new(Registry::open(None, &[], 365).unwrap(), None, clock, Arc::new(NoSeats))
         .with_games([("starblazer", "Star Blazer"), ("moonracer", "Moon Racer")].map(|(k, v)| (k.into(), v.into())).into())
         .with_game_aliases([("starblazermp".to_string(), "starblazer".to_string())].into())
         .with_stats_token(Some(STATS.into()))
@@ -444,6 +448,83 @@ async fn a_launcher_sees_invitations_without_taking_them() {
     let (_, r) = i.call("GET", "/invites?game=starblazer", &game, Value::Null).await;
     assert_eq!(r["invites"][0]["data"], "01");
     assert_eq!(waiting(&game).await, json!([]));
+}
+
+/// What a game says its player does reaches their friends as a key and numbers, and only from that game's own sign-in.
+#[tokio::test]
+async fn friends_read_what_a_friend_does_in_a_game() {
+    let i = idp(false, |p| p);
+    let ((ana, _), (bia, _)) = (i.player("Ana", ANA), i.player("Bia", BIA));
+    i.befriend("Ana", "Bia");
+    let (ana, bia) = (i.sign_in("Ana", &ana).await.unwrap(), i.sign_in("Bia", &bia).await.unwrap());
+    let (_, play) = i.play_key(&ana, "starblazer").await;
+    let game = i.sign_in("Ana", &play).await.unwrap();
+    let raid = json!({"key": "raid", "params": {"members": 2, "of": 4}});
+    let doing = |game: &str, detail: &Value| json!({"game": game, "server": "https://play.example.net", "joinable": true, "detail": detail});
+    let seen = async || i.call("GET", "/friends", &bia, Value::Null).await.1["friends"][0].clone();
+
+    // By either id of the game.
+    for id in ["starblazer", "starblazermp"] {
+        assert_eq!(i.call("PUT", "/presence/activity", &game, doing(id, &raid)).await.0, StatusCode::NO_CONTENT);
+        let f = seen().await;
+        assert_eq!((&f["game"], &f["detail"]), (&json!("starblazer"), &raid), "{f}");
+    }
+    let (st, _) = i.call("PUT", "/presence/activity", &game, json!({"game": "starblazer", "server": "https://play.example.net"})).await;
+    assert_eq!((st, seen().await.get("detail")), (StatusCode::NO_CONTENT, None), "each one replaces all of the one before");
+
+    for bad in [json!({"key": "In a raid"}), json!({"key": "raid", "params": {"player": 1}}), json!({"key": "raid", "params": {"n": 10_000}})] {
+        let (st, r) = i.call("PUT", "/presence/activity", &game, doing("starblazer", &bad)).await;
+        assert_eq!((st, code(&r)), (StatusCode::BAD_REQUEST, "ACTIVITY_INVALID"), "{bad}");
+    }
+    assert!(i.call("PUT", "/presence/activity", &game, doing("starblazer", &json!({"key": "raid", "params": {"n": "hello"}}))).await.0.is_client_error(), "no words");
+    // Anybody else's word for it is left out: the player still plays.
+    i.call("DELETE", "/presence/activity", &game, Value::Null).await;
+    assert_eq!(i.call("PUT", "/presence/activity", &ana, doing("starblazer", &raid)).await.0, StatusCode::NO_CONTENT);
+    let f = seen().await;
+    assert_eq!((&f["state"], f.get("detail")), (&json!("playing"), None), "{f}");
+}
+
+/// An invitation says why: to one friend as often as any, to all of them seldom.
+#[tokio::test]
+async fn a_call_to_friends_says_why_and_comes_seldom() {
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(NOW_MS));
+    let at = now.clone();
+    let i = idp_at(false, |p| p, Arc::new(move || at.load(std::sync::atomic::Ordering::Relaxed)));
+    let ((ana, _), (bia, _)) = (i.player("Ana", ANA), i.player("Bia", BIA));
+    i.befriend("Ana", "Bia");
+    let (ana, bia) = (i.sign_in("Ana", &ana).await.unwrap(), i.sign_in("Bia", &bia).await.unwrap());
+    let (_, play) = i.play_key(&ana, "starblazer").await;
+    let game = i.sign_in("Ana", &play).await.unwrap();
+    let help = json!({"key": "rescue", "params": {"left": 3}});
+    let call = |to: Value, say: &Value| json!({"to": to, "data": "01", "game": "starblazer", "say": say});
+    let send = async |t: &str, body: Value| {
+        let (st, r) = i.call("POST", "/invites", t, body).await;
+        (st.as_u16(), code(&r).to_string())
+    };
+    let said = async || i.call("GET", "/invites/waiting", &bia, Value::Null).await.1["invites"][0].get("say").cloned();
+
+    assert_eq!(send(&game, call(json!([]), &help)).await.0, 200);
+    assert_eq!(said().await, Some(help.clone()));
+    // A second one, or one to many by name, waits. One friend, or an invitation that says nothing, does not.
+    for to in [json!([]), json!(["Bia", "Cid"])] {
+        assert_eq!(send(&game, call(to, &help)).await.0, 429);
+    }
+    assert_eq!(send(&game, call(json!(["Bia"]), &help)).await.0, 200);
+    assert_eq!(send(&game, json!({"data": "01", "game": "starblazer"})).await.0, 200);
+    assert_eq!(said().await, None, "the later one stands for the earlier");
+    assert_eq!(send(&game, call(json!(["Bia"]), &json!({"key": "Help me"}))).await, (400, "SAY_INVALID".into()));
+    // Not the game's own sign-in: a usual invitation.
+    assert_eq!(send(&ana, call(json!(["Bia"]), &help)).await.0, 200);
+    assert_eq!(said().await, None);
+
+    // Six in an hour. The presences are kept alive on the way.
+    for n in 1..=6 {
+        now.fetch_add(60_001, std::sync::atomic::Ordering::Relaxed);
+        for t in [&ana, &bia] {
+            i.call("GET", "/friends", t, Value::Null).await;
+        }
+        assert_eq!(send(&game, call(json!([]), &help)).await.0, if n < 6 { 200 } else { 429 }, "{n}");
+    }
 }
 
 /// A signing key about to be used, or just retired, is published, and tokens it signed are taken.
