@@ -594,6 +594,9 @@ impl Registry {
         if n == 0 {
             return Err(RegistryError::Taken);
         }
+        if let Some(d) = discord {
+            tx.execute("INSERT INTO discord_ties (uid, discord_id, at) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING", params![uid, d, now as i64])?;
+        }
         if let Some((uid, _)) = &restore {
             tx.execute("DELETE FROM deleted_accounts WHERE uid = ?1", [uid])?;
             eprintln!("registry: {name}: an account put away came back (Discord sign-in)");
@@ -1049,20 +1052,33 @@ impl Registry {
             params![names::key(name), pin_hash, discord, now as i64],
         ) {
             Ok(0) => Err(RegistryError::NotFound),
-            Ok(_) => Ok(spelling.to_string()),
+            Ok(_) => {
+                db.execute(
+                    "INSERT INTO discord_ties (uid, discord_id, at) SELECT uid, ?2, ?3 FROM profiles WHERE key = ?1 AND uid IS NOT NULL
+                     ON CONFLICT DO NOTHING",
+                    params![names::key(name), discord, now as i64],
+                )?;
+                Ok(spelling.to_string())
+            }
             Err(db::Error::Constraint(_)) => Err(discord_has("another gamertag")),
             Err(e) => Err(e.into()),
         }
     }
 
-    /// Admin: untie a gamertag from its Discord account (that account may then tie another).
+    /// Admin: untie a gamertag from its Discord account (that account may then tie another), and clear its record of
+    /// ties (`discord_ties`), whether the bot untied it already or not: the admin unties Discord accounts that weren't
+    /// the player's (a stolen one, say), and a ban of one of them later bans this gamertag no more. A tie the player
+    /// makes afterwards counts again. `NotFound`: neither tied nor any tie on record.
     pub fn unlink_discord(&self, name: &str, now: u64) -> Result<(), RegistryError> {
         let db = self.db.lock().unwrap();
-        match db.execute(
+        let key = names::key(name);
+        let ties = db.execute("DELETE FROM discord_ties WHERE uid = (SELECT uid FROM profiles WHERE key = ?1)", [&key])?;
+        let untied = db.execute(
             "UPDATE profiles SET discord_id = NULL, untied_since = ?2, discord_avatar = NULL WHERE key = ?1 AND discord_id IS NOT NULL",
-            params![names::key(name), now as i64],
-        )? {
-            0 => Err(RegistryError::NotFound),
+            params![key, now as i64],
+        )?;
+        match (untied, ties) {
+            (0, 0) => Err(RegistryError::NotFound),
             _ => Ok(()),
         }
     }
@@ -1743,6 +1759,20 @@ impl Registry {
             params![value, clean_text(reason, 100), clean_text(detail, 300), now as i64, discord],
         )?;
         Ok(n > 0)
+    }
+
+    /// The gamertags a Discord account has or had: tied to it now, or once (`discord_ties`, kept through unties and
+    /// ties to other accounts). What a ban from the network's Discord server bans with the account
+    /// ([`crate::http::Accounts::apply_discord_ban`]).
+    pub fn names_of_discord_ever(&self, discord: &str) -> Result<Vec<String>, RegistryError> {
+        let db = self.db.lock().unwrap();
+        Ok(db.query(
+            "SELECT name FROM profiles WHERE discord_id = ?1
+             UNION SELECT p.name FROM discord_ties t JOIN profiles p ON p.uid = t.uid WHERE t.discord_id = ?1
+             ORDER BY 1",
+            [discord],
+            |r| r.get(0),
+        )?)
     }
 
     /// Ban an address for IP_BAN_DAYS from `now` (banned again: from the new `now`). `name` is the

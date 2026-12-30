@@ -400,6 +400,27 @@ impl Sqlite {
                  UPDATE profiles SET discord_ever = discord_id WHERE discord_id IS NOT NULL;",
             )?;
         }
+        // Every Discord account each account was ever tied to, kept through unties (an admin untie, for a Discord account
+        // that wasn't the player's, takes its row away): a ban from the network's Discord server bans the gamertags each
+        // of them had, so tying the gamertag to another Discord account first saves none. Seeded once, from the last tie
+        // of each account.
+        let had_ties: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'discord_ties')", [], |r| r.get(0))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS discord_ties (
+                 uid        TEXT NOT NULL,
+                 discord_id TEXT NOT NULL,
+                 at         INTEGER NOT NULL,
+                 PRIMARY KEY (uid, discord_id)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS discord_ties_discord ON discord_ties(discord_id);",
+        )?;
+        if !had_ties {
+            conn.execute_batch(
+                "INSERT OR IGNORE INTO discord_ties (uid, discord_id, at)
+                 SELECT uid, COALESCE(discord_id, discord_ever), last_seen FROM profiles
+                 WHERE uid IS NOT NULL AND COALESCE(discord_id, discord_ever) IS NOT NULL;",
+            )?;
+        }
         // Accounts are never erased once they played (deleted, inactive, left the Discord server): what moderation needs
         // stays (the account id, its names, its Discord account, when; bans and reports are their own tables) so a
         // cheater can't run away, and signing in with that Discord account again brings the account back. Every name an

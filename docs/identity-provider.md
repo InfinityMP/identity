@@ -164,6 +164,16 @@ below), which is off until `oauth_client_id` is set.
   - `POST /identity/v1/discord/devices/remove {"discordId", "id"}` signs one out for good with its games; without `id`, all
     of them. `{"name", "removed"}`; `404 DEVICE_NOT_FOUND`. The PIN still signs in: `/discord/reset-pin` ends that too;
   - `POST /identity/v1/discord/delete`, above.
+- `POST /identity/v1/discord/bans {"bans": [{"discordId", "reason"?}]}`: accounts banned from the network's Discord
+  server, as the bot sees each ban and, in its sweep, the server's whole ban list (bans made while it was away), at most
+  50 a call. Each is banned here for good with every gamertag it has or had (tied now or ever: an untie that came
+  first, or a tie to another Discord account, saves none; an admin untie, for a Discord account that wasn't the
+  player's, takes that tie off the record): no sign-in, no identity token, and a game server's seat check ends its
+  seat. No address is banned. One banned already changes nothing. `{"banned": [{"discordId", "names"}]}`: what changed.
+  At most 10 gamertags an hour are banned this way (429 `DISCORD_BANS_WAIT`; the rest come with the next sweep).
+  Lifting the Discord ban lifts nothing here, and while it stands the sweep bans again whatever an admin lifts: lift it
+  in Discord first, then `admin unban discord:<id>` and `admin unban <gamertag>`. 400 `TOO_MANY_BANS`,
+  `REQUEST_INVALID` (an id that is not a Discord id: nothing is banned).
 
   Turn it on last: first this version, then a site that offers all of them, then the switch.
 - **Leaving unties.** The bot calls `POST /identity/v1/discord/unlink {"discordId"}` when a member leaves, is banned or

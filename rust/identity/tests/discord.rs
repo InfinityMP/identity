@@ -300,6 +300,127 @@ async fn a_seated_player_untied_from_discord_is_gone_at_the_seat_check() {
     assert_eq!(seats_check(&open, &[r["token"].as_str().unwrap()]).await, json!([]));
 }
 
+async fn discord_bans(app: &Router, bans: Value) -> (StatusCode, Value) {
+    call(app, "POST", "/identity/v1/discord/bans", Some(BOT), Some(json!({"bans": bans}))).await
+}
+
+/// Banned from the Discord server: the bot says so (each ban, and the whole list in its sweep), and the account is
+/// banned here for good with the gamertags it has or had, even one the bot untied first. The seat check ends the seat;
+/// the same list again changes nothing; a banned account with no gamertag ties none.
+#[tokio::test]
+async fn a_discord_server_ban_bans_the_account_and_its_gamertags_for_good() {
+    let (app, registry) = idp(true);
+    let pin = register(&app, "Ana").await;
+    assert_eq!(link(&app, OLD, "Ana", &pin).await.0, StatusCode::OK);
+    let (_, r) = sign_in(&app, "Ana", &pin).await;
+    let presence = r["token"].as_str().unwrap().to_string();
+    let (_, r) = call(&app, "POST", "/identity/v1/tokens", Some(&presence), Some(json!({"aud": AUD}))).await;
+    let token = r["token"].as_str().unwrap().to_string();
+
+    // Only the bot; Discord ids only, and a bad list bans nobody; at most MAX_BANS a call.
+    let (st, _) = call(&app, "POST", "/identity/v1/discord/bans", Some("nope"), Some(json!({"bans": [{"discordId": OLD}]}))).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, r) = discord_bans(&app, json!([{"discordId": OLD}, {"discordId": "not-an-id"}])).await;
+    assert_eq!((st, code(&r)), (StatusCode::BAD_REQUEST, "REQUEST_INVALID"), "{r}");
+    let (st, r) = discord_bans(&app, json!((0..51).map(|_| json!({"discordId": OLD})).collect::<Vec<_>>())).await;
+    assert_eq!((st, code(&r)), (StatusCode::BAD_REQUEST, "TOO_MANY_BANS"), "{r}");
+    assert!(!registry.banned_discord(OLD) && !registry.banned_name("Ana"));
+
+    // The member's removal can reach the bot before the ban: the gamertag is untied first, and banned all the same.
+    call(&app, "POST", "/identity/v1/discord/unlink", Some(BOT), Some(json!({"discordId": OLD}))).await;
+    let (st, r) = discord_bans(&app, json!([{"discordId": OLD, "reason": "cheating"}])).await;
+    assert_eq!((st, r["banned"].clone()), (StatusCode::OK, json!([{"discordId": OLD, "names": ["Ana"]}])), "{r}");
+    assert!(registry.banned_discord(OLD) && registry.banned_name("Ana"));
+    assert_eq!(seats_check(&app, &[&token]).await, json!([{"index": 0, "name": "Ana", "reason": "BANNED"}]));
+    let (st, r) = sign_in(&app, "Ana", &pin).await;
+    assert_eq!((st, code(&r)), (StatusCode::FORBIDDEN, "BANNED"), "{r}");
+
+    // The sweep's whole list again: only what is new changes. A Discord account with no gamertag is banned too, and
+    // ties none.
+    let other = made(30);
+    let (st, r) = discord_bans(&app, json!([{"discordId": OLD}, {"discordId": other}])).await;
+    assert_eq!((st, r["banned"].clone()), (StatusCode::OK, json!([{"discordId": other, "names": []}])), "{r}");
+    let (_, r) = discord_bans(&app, json!([{"discordId": OLD}, {"discordId": other}])).await;
+    assert_eq!(r["banned"], json!([]), "{r}");
+    let pin = register(&app, "Bia").await;
+    let (st, r) = link(&app, &other, "Bia", &pin).await;
+    assert_eq!((st, code(&r)), (StatusCode::FORBIDDEN, "BANNED"), "{r}");
+    assert!(!registry.banned_name("Bia"), "a gamertag the banned account never had stays");
+}
+
+/// Tying the gamertag to an alt before the ban lands saves it not: every Discord account it was ever tied to counts.
+/// But an admin's untie (a Discord account that wasn't the player's) takes that tie off the record.
+#[tokio::test]
+async fn a_discord_server_ban_follows_every_tie_but_one_an_admin_undid() {
+    let (app, registry) = idp(true);
+    let (main, alt) = (made(40), made(41));
+    let pin = register(&app, "Cid").await;
+    assert_eq!(link(&app, &main, "Cid", &pin).await.0, StatusCode::OK);
+    call(&app, "POST", "/identity/v1/discord/unlink", Some(BOT), Some(json!({"discordId": main}))).await;
+    assert_eq!(link(&app, &alt, "Cid", &pin).await.0, StatusCode::OK);
+    let (_, r) = discord_bans(&app, json!([{"discordId": main}])).await;
+    assert_eq!(r["banned"], json!([{"discordId": main, "names": ["Cid"]}]), "{r}");
+    assert!(registry.banned_name("Cid"));
+
+    // A stolen Discord account tied Dan; the admin untied it, and the owner tied their own. Banning the thief's account
+    // bans the thief's account alone.
+    let (thief, owner) = (made(50), made(51));
+    let pin = register(&app, "Dan").await;
+    assert_eq!(link(&app, &thief, "Dan", &pin).await.0, StatusCode::OK);
+    registry.unlink_discord("Dan", NOW_MS / 1000).unwrap();
+    assert_eq!(link(&app, &owner, "Dan", &pin).await.0, StatusCode::OK);
+    let (_, r) = discord_bans(&app, json!([{"discordId": thief}])).await;
+    assert_eq!(r["banned"], json!([{"discordId": thief, "names": []}]), "{r}");
+    assert!(!registry.banned_name("Dan") && registry.banned_discord(&thief));
+
+    // The same when the thief's account had left the server first (the bot untied it before the admin came).
+    let thief = made(60);
+    let pin = register(&app, "Eve").await;
+    assert_eq!(link(&app, &thief, "Eve", &pin).await.0, StatusCode::OK);
+    call(&app, "POST", "/identity/v1/discord/unlink", Some(BOT), Some(json!({"discordId": thief}))).await;
+    registry.unlink_discord("Eve", NOW_MS / 1000).unwrap();
+    assert!(registry.unlink_discord("Eve", NOW_MS / 1000).is_err(), "nothing more to undo");
+    discord_bans(&app, json!([{"discordId": thief}])).await;
+    assert!(!registry.banned_name("Eve"));
+}
+
+/// A wrong ban list can't take everyone: ten gamertags an hour, the rest wait for the next sweep, and come then.
+#[tokio::test]
+async fn discord_server_bans_take_ten_gamertags_an_hour() {
+    let clock = Arc::new(AtomicU64::new(NOW_MS));
+    let (app, registry) = idp_at(true, clock.clone());
+    let mut ids = Vec::new();
+    let mut at = NOW_MS;
+    for i in 0..12u64 {
+        if i % 5 == 0 {
+            // Five gamertags an hour from one address.
+            at += 3_600_000 + 1_000;
+            clock.store(at, Ordering::SeqCst);
+        }
+        let (id, name) = (made(100 + i), format!("Player{i}"));
+        let pin = register(&app, &name).await;
+        assert_eq!(link(&app, &id, &name, &pin).await.0, StatusCode::OK);
+        ids.push(json!({"discordId": id}));
+    }
+    let (st, r) = discord_bans(&app, json!(ids)).await;
+    assert_eq!((st, code(&r)), (StatusCode::TOO_MANY_REQUESTS, "DISCORD_BANS_WAIT"), "{r}");
+    let banned = |n: u64| (0..n).filter(|i| registry.banned_name(&format!("Player{i}"))).count();
+    assert_eq!(banned(12), 10);
+    // Past the limit nothing is done for an account, not even its own ban (which would refuse its gamertag at once).
+    let eleventh = ids[10]["discordId"].as_str().unwrap().to_string();
+    assert!(!registry.banned_discord(&eleventh));
+    let (st, r) = discord_bans(&app, json!([{"discordId": eleventh}])).await;
+    assert_eq!((st, code(&r)), (StatusCode::TOO_MANY_REQUESTS, "DISCORD_BANS_WAIT"), "{r}");
+    assert!(!registry.banned_discord(&eleventh), "one entry a call doesn't get round the limit");
+    // An account with no gamertag counts for nothing.
+    let (st, r) = discord_bans(&app, json!([{"discordId": made(200)}])).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    clock.store(at + 3_600_000 + 1_000, Ordering::SeqCst);
+    let (st, r) = discord_bans(&app, json!(ids)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(banned(12), 12);
+}
+
 async fn reset_pin(app: &Router, id: &str, name: &str) -> (StatusCode, Value) {
     call(app, "POST", "/identity/v1/discord/reset-pin", Some(BOT), Some(json!({"discordId": id, "name": name}))).await
 }

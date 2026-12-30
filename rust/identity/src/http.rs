@@ -405,6 +405,49 @@ impl Accounts {
         Ok(())
     }
 
+    /// A Discord account banned from the network's Discord server (the bot says so: `POST /discord/bans`): banned here for
+    /// good, and with it every gamertag it has or had ([`Registry::names_of_discord_ever`]), so neither the bot's untie,
+    /// which may come first, nor a tie to another Discord account saves one. No address is banned (a ban for what was
+    /// said in Discord isn't one for whoever shares the player's connection). At most
+    /// [`limits::DISCORD_BAN_NAMES`] gamertags an hour are banned this way, so a wrong ban list can't take everyone:
+    /// past it nothing is done for that account (not even its own ban, which would refuse its tied gamertag at once),
+    /// and the bot's next sweep sends it again. An account with no gamertag counts for nothing.
+    ///
+    /// Returns whether the account was newly banned, the gamertags newly banned, and the wait (ms) when that limit
+    /// stopped it. While the Discord ban stands, the bot's sweep bans again whatever an admin lifts: lift it in Discord
+    /// first, then `admin unban discord:<id>` and `admin unban <gamertag>`.
+    pub fn apply_discord_ban(&self, discord: &str, reason: &str) -> Result<(bool, Vec<String>, Option<u64>), RegistryError> {
+        const DETAIL: &str = "banned from the network's Discord server";
+        let now = self.now();
+        let names: Vec<String> = self.registry.names_of_discord_ever(discord)?.into_iter().filter(|n| !self.registry.banned_name(n)).collect();
+        // The limit first, for every gamertag this ban takes: a banned Discord account's tied gamertag is refused at once,
+        // so the account's own ban counts as its gamertags' too. Past the limit nothing is done for this account.
+        {
+            let mut l = self.limiter.lock().unwrap();
+            for _ in &names {
+                if let Err(w) = l.take("discordban:names", limits::DISCORD_BAN_NAMES, now) {
+                    eprintln!("identity: Discord server bans: {} gamertags this hour already; the rest wait", limits::DISCORD_BAN_NAMES.max);
+                    return Ok((false, Vec::new(), Some(w)));
+                }
+            }
+        }
+        let fresh = self.registry.ban_discord(discord, reason, DETAIL, now / 1000)?;
+        for name in &names {
+            if self.registry.ban_name(name, reason, DETAIL, now / 1000)? {
+                eprintln!("seat: banned {name} ({reason}; {DETAIL})");
+            }
+            self.seats.drop_name(name, now);
+            self.presence.lock().unwrap().end_name(name);
+        }
+        if !names.is_empty() {
+            self.friends_changed();
+        }
+        if fresh {
+            eprintln!("identity: banned a Discord account and {} gamertag(s) (Discord server ban)", names.len());
+        }
+        Ok((fresh, names, None))
+    }
+
     /// An address ban without a profile (a client that never signed in as anyone claimed to be someone).
     pub fn apply_ip_ban(&self, ip: &str, reason: &str, detail: &str) -> Result<(), RegistryError> {
         if self.registry.ban_ip(ip, "", reason, detail, self.now() / 1000)? {

@@ -38,6 +38,7 @@
 //! | apps' pictures     | ip         | 120 per minute |
 //! | seals sent         | ip         | 60 per minute  |
 //! | gamertags made (bot) | Discord id | 10 tries per hour; none for 30 min after deleting or untying one |
+//! | gamertags banned for a Discord server ban | everyone | 10 per hour (a wrong ban list can't take everyone) |
 //!
 //! Every refusal is a 429 with Retry-After.
 //!
@@ -53,6 +54,9 @@ pub struct Limit {
 }
 
 pub const REGISTER_PER_IP: Limit = Limit { max: 5, window_ms: 3_600_000 };
+/// Gamertags banned because their Discord account was banned from the network's Discord server, all told
+/// (`POST /discord/bans`): the bot's sweep sends the rest again later.
+pub const DISCORD_BAN_NAMES: Limit = Limit { max: 10, window_ms: 3_600_000 };
 pub const PIN_FAIL_PER_IP: Limit = Limit { max: 10, window_ms: 900_000 };
 pub const PIN_FAIL_PER_NAME: Limit = Limit { max: 10, window_ms: 3_600_000 };
 pub const PRESENCE_PER_IP: Limit = Limit { max: 30, window_ms: 60_000 };

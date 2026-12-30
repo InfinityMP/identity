@@ -27,6 +27,9 @@
 //! - `GET /identity/v1/discord/devices?discordId=`: where a member is signed in: their devices, and the games each one
 //!   started.
 //! - `POST /identity/v1/discord/devices/remove {"discordId", "id"}`: signs one of them out; without `id`, all of them.
+//! - `POST /identity/v1/discord/bans {"bans": [{"discordId", "reason"}]}`: accounts banned from the Discord server (each
+//!   ban as it happens, and the whole ban list in the bot's sweep): banned here for good, with every gamertag they have
+//!   or had.
 //!
 //! The network's site makes the same calls, with the same token, for a player who signed in there with Discord. With
 //! `changes_on_site_only`, deleting, renaming and signing out another device work through these alone: a game or a
@@ -138,6 +141,7 @@ pub fn router(accounts: Accounts, prefix: &str) -> Router {
         .route(&p("/discord/rename"), post(rename))
         .route(&p("/discord/devices"), get(devices))
         .route(&p("/discord/devices/remove"), post(devices_remove))
+        .route(&p("/discord/bans"), post(bans))
         .with_state(accounts)
 }
 
@@ -307,6 +311,64 @@ async fn unlink(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<UnlinkBod
         }
         Err(e) => registry_error(e),
     }
+}
+
+/// At most this many bans a call. A request carries 16 KiB at most: the bot sends parts of 25, reasons cut to 100
+/// bytes, which stay far inside it.
+pub const MAX_BANS: usize = 50;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BansBody {
+    bans: Vec<BanEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BanEntry {
+    discord_id: String,
+    /// The Discord ban's reason, if it has one.
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// `POST /identity/v1/discord/bans {"bans": [{"discordId", "reason"?}]}`: accounts banned from the network's Discord
+/// server, as the bot sees each ban and, in its sweep, the server's whole ban list (bans made while it was away). Each
+/// is banned here for good with every gamertag it has or had ([`Accounts::apply_discord_ban`]): no sign-in, no identity
+/// token, and a game server's seat check ends its seat. One banned already changes nothing, so the same list can come
+/// again. `{"banned": [{"discordId", "names"}]}`: what changed. 400 `TOO_MANY_BANS` past [`MAX_BANS`]; 400 for an id
+/// that is not a Discord id (nothing is banned then); 429 `DISCORD_BANS_WAIT` past [`limits::DISCORD_BAN_NAMES`]
+/// gamertags an hour (what was banned stays; the rest comes with the next sweep).
+async fn bans(State(a): State<Accounts>, h: HeaderMap, Json(b): Json<BansBody>) -> Response {
+    if let Err(r) = the_bot(&a, &h) {
+        return r;
+    }
+    if b.bans.len() > MAX_BANS {
+        return error(StatusCode::BAD_REQUEST, "TOO_MANY_BANS", format!("at most {MAX_BANS} bans a call"));
+    }
+    if let Some(r) = b.bans.iter().find_map(|e| discord_id(&e.discord_id).err()) {
+        return r;
+    }
+    let mut changed = Vec::new();
+    for e in &b.bans {
+        let reason = match e.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => format!("Discord server ban: {r}"),
+            None => "Discord server ban".to_string(),
+        };
+        match a.apply_discord_ban(&e.discord_id, &reason) {
+            Ok((fresh, names, held)) => {
+                if fresh || !names.is_empty() {
+                    changed.push(json!({"discordId": e.discord_id, "names": names}));
+                }
+                if let Some(w) = held {
+                    // What was banned stays banned; the rest comes again with the bot's next sweep.
+                    return wait("DISCORD_BANS_WAIT", "too many gamertags banned for Discord bans this hour; the rest wait", w);
+                }
+            }
+            Err(err) => return registry_error(err),
+        }
+    }
+    no_store(json!({"banned": changed}))
 }
 
 #[derive(Deserialize)]
