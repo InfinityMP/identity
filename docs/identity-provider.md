@@ -408,9 +408,10 @@ key: once that has ended, `403 APP_KEY_ENDED`. The app somebody signed in with c
 anything with a key from a launcher that the network has no more.
 
 Mods from before apps name no game: `unnamed_for` says for which servers they still get a pass (absent: all; `rooms`: the rooms
-players host), and `GET admin/usage` counts them under `withoutGame`, so it is known when none is left. **As long as it is absent
-an app that is paused or banned gets around it by naming no game**, and so does one that never registered: write the list as
-soon as the released mods' servers are known. The network's own launcher needs no place on it: what it
+players host), and `GET admin/usage` counts them under `withoutGame`, so it is known when none is left. A pass that names no game is
+refused too (`403 APP_PAUSED`, `APP_BANNED`) where the address is known to be that of a paused or banned app: a server that an operator entered, the scores of
+a developer we know, or a room called after the game. **As long as the list is absent an app that is paused or banned gets around that at any other
+address**, and so does one that never registered: write the list as soon as the released mods' servers are known. The network's own launcher needs no place on it: what it
 asks of the Identity Provider and of `site_url` itself is for no game, and always goes on. Launchers from before apps do, for
 every address they ask a token for.
 

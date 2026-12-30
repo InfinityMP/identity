@@ -1075,6 +1075,38 @@ async fn passes_without_a_game_are_counted_until_they_end() {
     assert_eq!(t.pass(&launcher, "https://other.example", None).await, "APP_REQUIRED");
 }
 
+/// Mods from before apps name no game. Where a server or a room is known to be an app's, its pause is for them too.
+#[tokio::test]
+async fn a_pause_holds_for_mods_that_name_no_game() {
+    let (old, new) = ("https://records.old.example", "https://records.new.example");
+    let mut moved = apps();
+    moved.moved = [(old.to_string(), new.to_string())].into();
+    let t = idp(Some(moved), &[]);
+    t.star_blazer().await;
+    t.site(DEV, "apps/starblazer", json!({"fields": {"records": old}})).await.ok();
+    t.publish().await;
+    let device = t.registry.add_device("Ana", "PC", NOW_MS / 1000).unwrap();
+    let its = [old, new, "https://Records.OLD.example"];
+    let room = "https://0123456789abcdef01234567.starblazer.invalid";
+    let others = ["https://other.example", "https://0123456789abcdef01234567.oldgame.invalid", ISS, SITE];
+    let all = async |its_answer: &[&str; 2], when: &str| {
+        let here = t.here("Ana", &device).await;
+        for (at, then) in its.iter().map(|at| (*at, its_answer[0])).chain([(room, its_answer[1])]).chain(others.map(|at| (at, "ok"))) {
+            assert_eq!(t.pass(&here, at, None).await, then, "{when}: {at}");
+        }
+    };
+    all(&["ok", "ok"], "public").await;
+    // Anybody can write an address on their app's page: only one whose developer we know keeps players from it.
+    t.act(BOSS, "operator", "pause", "It copies another game.").await.ok();
+    all(&["ok", "APP_PAUSED"], "paused, of a developer nobody knows").await;
+    t.site(BOSS, "developers", json!({"app": "starblazer", "verified": true})).await;
+    all(&["APP_PAUSED", "APP_PAUSED"], "paused").await;
+    t.act(BOSS, "operator", "resume", "").await.ok();
+    all(&["ok", "ok"], "it goes on").await;
+    t.act(BOSS, "operator", "ban", "It copies another game.").await.ok();
+    all(&["APP_BANNED", "APP_BANNED"], "banned").await;
+}
+
 #[tokio::test]
 async fn without_apps_everything_is_as_it_was() {
     let t = idp(None, &[]);

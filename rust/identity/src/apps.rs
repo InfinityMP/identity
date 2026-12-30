@@ -1037,10 +1037,29 @@ fn whose(db: &Connection, id: &str, address: &str) -> Done<Option<App>> {
 /// Whether a pass for `address` would be good at the server of another public app than `id`. It counts where an operator entered that
 /// server, or where a developer we know keeps scores: what anybody else types keeps nobody from playing.
 fn another_s(db: &Connection, id: &str, address: &str) -> Done<bool> {
+    Ok(known_at(db, id, address)?.iter().any(|a| a.state() != "banned"))
+}
+
+/// The public apps other than `id` that are known to have a server at `address`, or their scores.
+fn known_at(db: &Connection, id: &str, address: &str) -> Done<Vec<App>> {
     let theirs = |what: &str| db.query(&format!("{APP} WHERE a.id <> ?1 AND a.public IS NOT NULL AND {what}"), [id, address], app_row);
-    let known = theirs(&format!("EXISTS (SELECT 1 FROM app_servers s WHERE s.app = a.id AND s.ended IS NULL AND {})", same_place("s.address", "?2")))?;
-    let records = theirs(&same_place("a.records", "?2"))?;
-    Ok(known.iter().any(|a| a.state() != "banned") || records.iter().any(|a| a.state() != "banned" && a.verified()))
+    let mut known = theirs(&format!("EXISTS (SELECT 1 FROM app_servers s WHERE s.app = a.id AND s.ended IS NULL AND {})", same_place("s.address", "?2")))?;
+    known.extend(theirs(&same_place("a.records", "?2"))?.into_iter().filter(App::verified));
+    Ok(known)
+}
+
+/// A pass that names no game is still for one where the address is known to be an app's, or a room is called after it. While that app
+/// is paused or banned nobody gets it, or a pause would not hold for the mods released before apps.
+fn closed_at(a: &Accounts, aud: &str) -> Done<()> {
+    let r = a.registry();
+    let room = aud.strip_prefix("https://").and_then(|at| at.strip_suffix(".invalid")).and_then(|at| at.rsplit_once('.'));
+    let there = match room {
+        Some((_, game)) => r.app(&a.game_id(game.to_string()))?.into_iter().collect(),
+        None => known_at(&r.db.lock().unwrap(), "", aud)?,
+    };
+    // Two may share an address: whoever plays the open one isn't kept out.
+    let closed: Vec<_> = there.iter().filter_map(|app| app.closed().err()).collect();
+    if closed.len() < there.len() { Ok(()) } else { closed.into_iter().next().map_or(Ok(()), Err) }
 }
 
 /// Nobody enters the address of another public app's server as that of their records: its players' passes would be good there. An
@@ -1853,6 +1872,9 @@ pub(crate) fn pass_gate(a: &Accounts, p: &Pass) -> Done<()> {
         }
     }
     let Some(game) = p.game else {
+        if !network {
+            closed_at(a, p.aud)?;
+        }
         // No real server's name ends in .invalid: released mods call a player's room so.
         let good = |o: &String| o == p.aud || (o == "rooms" && p.aud.ends_with(".invalid"));
         return match &apps.unnamed_for {
