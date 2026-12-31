@@ -996,10 +996,20 @@ impl Registry {
         db.query_row("SELECT name FROM profiles WHERE key = ?1", [names::key(name)], |r| r.get(0)).optional().ok().flatten()
     }
 
-    /// The gamertag of a Discord account, as registered.
+    /// The gamertag of a Discord account, as registered (`None` also when the database can't say: see
+    /// [`Registry::name_of_discord_checked`]).
     pub fn name_of_discord(&self, discord: &str) -> Option<String> {
+        self.name_of_discord_checked(discord).ok().flatten()
+    }
+
+    /// The gamertag of a Discord account, as registered; `Err` when the database can't say, never "none" then (a
+    /// caller that acts on "none", like the portal forgetting a reporter whose account is gone, must not take a
+    /// database error for it).
+    pub fn name_of_discord_checked(&self, discord: &str) -> Result<Option<String>, RegistryError> {
         let db = self.db.lock().unwrap();
-        db.query_row("SELECT name FROM profiles WHERE discord_id = ?1", [discord], |r| r.get(0)).optional().ok().flatten()
+        db.query_row("SELECT name FROM profiles WHERE discord_id = ?1", [discord], |r| r.get(0))
+            .optional()
+            .map_err(|e| RegistryError::Io(e.to_string()))
     }
 
     /// Tie a gamertag registered before `[discord]` to the Discord account of whoever proves it is theirs with its PIN.
@@ -2297,6 +2307,19 @@ mod tests {
         let pin = r.register(name, 1000, false).unwrap();
         assert_eq!(r.link_discord(name, &pin, discord, 1000).unwrap(), name);
         pin
+    }
+
+    /// A database that can't answer is an error, never "no gamertag" (the portal forgets a reporter on "none").
+    #[test]
+    fn a_database_error_is_never_no_gamertag() {
+        let r = Registry::open(None, &[], 30).unwrap();
+        let pin = r.register("Bia", 1000, false).unwrap();
+        r.link_discord("Bia", &pin, DA, 2000).unwrap();
+        assert_eq!(r.name_of_discord_checked(DA), Ok(Some("Bia".to_owned())));
+        assert_eq!(r.name_of_discord_checked(DB), Ok(None));
+        r.db.lock().unwrap().execute("ALTER TABLE profiles RENAME TO profiles_away", params![]).unwrap();
+        assert!(matches!(r.name_of_discord_checked(DA), Err(RegistryError::Io(_))));
+        assert_eq!(r.name_of_discord(DA), None, "the plain lookup keeps its old answer for its other callers");
     }
 
     #[test]
