@@ -450,7 +450,15 @@ async fn account(State(a): State<Accounts>, h: HeaderMap, Query(q): Query<Accoun
     };
     let at = |w: u64| (w > 0).then(|| (now + w).div_ceil(1000));
     let tie_from = tie_from_ms(&d, &q.discord_id);
-    let name = a.registry().name_of_discord(&q.discord_id);
+    // "name": null means no gamertag, and callers act on it (the portal forgets a reporter a day after it): a database
+    // that can't answer is a 503, never a null (2026-12-31)
+    let name = match a.registry().name_of_discord_checked(&q.discord_id) {
+        Ok(name) => name,
+        Err(e) => {
+            eprintln!("identity: a Discord account's gamertag: the database could not say ({e}): 503");
+            return error(StatusCode::SERVICE_UNAVAILABLE, "UNAVAILABLE", "the account store can't answer now; ask again later");
+        }
+    };
     no_store(json!({
         "renameAfter": name.as_ref().and_then(|n| a.registry().next_rename_at(n, now / 1000)),
         "name": name,
