@@ -478,6 +478,8 @@ pub struct App {
     pub developer_verified: bool,
     /// Where players can get something of it ([`crate::crossplay`], [`crate::extras`]): `pc`, `ps5`, `switch`; and how much waits for approval.
     pub platforms: Vec<String>,
+    /// The consoles whose players only meet each other, never those on a PC ([`crate::extras::APART`]).
+    pub apart: Vec<String>,
     pub patches_waiting: u64,
     /// What players see of it once it is public: what an operator last looked at.
     pub seen_name: String,
@@ -514,7 +516,8 @@ const APP: &str = concat!(
     (SELECT string_agg(c.platform, ',' ORDER BY c.platform) FROM app_crossplay c WHERE c.app = a.id
          AND EXISTS (SELECT 1 FROM app_patches p WHERE p.app = c.app AND p.platform = c.platform AND p.state = 'approved')),
     (SELECT COUNT(*) FROM app_patches p WHERE p.app = a.id AND p.state = 'waiting'), a.form, a.steamgriddb, a.authors, a.seen_more,
-    (SELECT x.platforms FROM app_extras x JOIN app_releases l ON l.app = x.app AND l.repo <> '' WHERE x.app = a.id) FROM apps a"
+    (SELECT x.platforms FROM app_extras x JOIN app_releases l ON l.app = x.app AND l.repo <> '' WHERE x.app = a.id),
+    (SELECT x.said FROM app_extras x WHERE x.app = a.id) FROM apps a"
 );
 
 fn app_row(r: &Row) -> db::Result<App> {
@@ -551,6 +554,7 @@ fn app_row(r: &Row) -> db::Result<App> {
         seen_image: r.get(27)?,
         developer_verified: r.get(28)?,
         platforms: crate::extras::platforms(r.get(29)?, r.get(35)?),
+        apart: crate::extras::apart(r.get(36)?),
         patches_waiting: n(30)?,
         form: r.get(31)?,
         steamgriddb: n(32)?,
@@ -674,6 +678,7 @@ impl App {
             v["developer"] = json!(self.developer);
             v["verified"] = json!(self.verified());
             v["platforms"] = json!(self.platforms);
+            v["apart"] = json!(self.apart);
             v["records"] = json!(self.records);
             let shown = self.shown();
             v["source"] = json!({"game": shown.game_source, "server": shown.server_source});

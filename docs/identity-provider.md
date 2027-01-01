@@ -431,6 +431,7 @@ a directory knows its official servers: `{"publicKey", "shared": true}` for a se
 approved also the name, description, picture, developer and whether they are verified, records server, source links, the names and addresses of such known servers,
 `authors` (`[{"name", "link"}]`, the developer if they named nobody), a game's `form` and `steamgriddb`,
 and `platforms`, where players can get something of it: `pc` ("Files for the PC"), `switch` ("Crossplay with a console") and `ps5` (the program in "Programs for a console, and tools"; tools give no platform).
+`apart` names those of them whose players only meet each other, never those on a PC.
 `GET /identity/v1/apps/<id>/image` is the picture.
 
 **What the site may do** is under `/identity/v1/site/*` (`identity::site` lists the calls), with a token of its own
@@ -684,6 +685,8 @@ An app can have two things more, whose files are in the releases of the reposito
 - **Tools**, 12 at most, each one of three: a program for the PC (for Windows, for Linux, or both), another file, or a link that starts with `https://`. A program is a file of the releases, or it comes with the game and is in its folder already. A tool has a name (60 characters), a text (300), and one of the pictures
   `tool`, `phone`, `map`, `chart`, `controller`, `book`, `download`, `link`.
 
+Its developer also says where its players are **apart**: on that console they only meet each other, never those on a PC. `{"extras": {"apart": ["switch"]}}` says it, an empty list takes it back, and an API key may do both. `switch` is the only one for now.
+
 **Its developer writes them once**: `POST site/apps/<id>/extras {"extras": {"crossplay": [{"platform": "ps5", "windows": "Blazer-PS5", "linux": ""}], "tools": [{"id", "name", "about", "icon", and "windows" and "linux", or "file", or "url"}]}}`,
 with a Discord sign-in made at that moment, or with an API key, which can't give a public app another file or link. What is left out stays, and an empty list ends it. A tool without an `id` gets one from its name, which stays when the name changes.
 
@@ -711,6 +714,7 @@ For a program that comes with the game, `windowsIn` or `linuxIn` names the folde
 
 - Only public apps that have something to say are there. One that is paused or banned is left out.
 - `switch` is there exactly while `crossplay/switch` has an `ok` entry of the app. The patch itself is there.
+- Where the app's players are apart, `switch` isn't under `crossplay` but in a list beside it, `"apart": [{"platform": "switch"}]`, which other apps don't have. A reader doesn't call that cross-play.
 - A reader takes a file from the latest release of `repo` on GitHub, at the moment it needs it: the one whose name contains `name`, in capitals or not, and the shortest such name if there are several. Nobody here has looked whether there is one.
 - `files` are programs, one for each system. One with `in` and `path` comes with the game: a reader starts it where it is, and never one outside that folder. For the others only what that system can start counts, an `.exe` for Windows and an `.AppImage` for Linux, or an archive: a reader starts what it downloaded, or the program it finds in the archive. A `file` is only downloaded, and its folder shown.
 - A reader skips a platform or a system that it doesn't know, ignores fields it doesn't know, and shows the first picture for one it doesn't know: more will come. The list may grow to 4 MB.

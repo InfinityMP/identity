@@ -1213,6 +1213,31 @@ mod tests {
         }
     }
 
+    /// Players on the console who never meet those on a PC: no launcher says cross-play, and the console still gets the patch.
+    #[test]
+    fn whose_players_are_apart_is_no_cross_play() {
+        use crate::extras::Change;
+        let t = public();
+        let say = |apart: &[&str], by: &Actor| t.r.set_extras("starblazer", Change { apart: Some(apart.iter().map(|p| p.to_string()).collect()), ..Change::default() }, by, 22);
+        let list = || json!(t.r.extras_list().unwrap());
+        let app = || t.r.app("starblazer").unwrap().unwrap();
+        say(&[SWITCH, SWITCH], &t.dev).unwrap();
+        assert_eq!((list(), app().apart), (json!([]), vec![SWITCH.to_string()]), "nothing to get there yet");
+        t.out("0.1.0");
+        assert_eq!(list(), json!([{"app": "starblazer", "crossplay": [], "apart": [{"platform": "switch"}], "tools": []}]));
+        assert_eq!((t.told().0, app().told(&[])["apart"].clone(), app().platforms), (vec!["ok - 0.1.0".to_string()], json!(["switch"]), vec![SWITCH.to_string()]));
+        // Another change leaves it as it is. An API key may say it: nobody gets a file by it.
+        t.r.set_extras("starblazer", Change { tools: Some(vec![]), ..Change::default() }, &t.dev, 23).unwrap();
+        assert_eq!(app().apart, [SWITCH]);
+        let key = Actor { key: Some("0123456789abcdef".into()), ..t.dev.clone() };
+        say(&[], &key).unwrap();
+        assert_eq!(list(), json!([{"app": "starblazer", "crossplay": [{"platform": "switch"}], "tools": []}]));
+        for wrong in [&["ps5"][..], &["pc"], &[""], &[SWITCH, "xbox"]] {
+            assert_eq!(code(say(wrong, &t.dev)), "EXTRAS_INVALID", "{wrong:?}");
+        }
+        assert_eq!(code(say(&[SWITCH], &t.other)), "APP_NOT_FOUND");
+    }
+
     /// `[apps] approval = false`: no operator, no seal, and yet a version can be taken back.
     #[test]
     fn where_nobody_approves_everything_goes_through() {

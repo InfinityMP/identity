@@ -5,6 +5,7 @@
 //!
 //! - **a program for another console** ([`CONSOLES`]): a file in the app's own releases on GitHub that the launcher downloads and runs on the
 //!   player's PC. Nothing of it goes to the console from here;
+//! - **where its players are apart** ([`APART`]): those on that console only meet each other, never those on a PC;
 //! - **tools**: a program for the PC, another file, or a link, such as an app for a phone or a map.
 //!
 //! Its developer writes the names of the files once ([`Registry::set_extras`]), and the launcher reads them all in one list
@@ -23,6 +24,9 @@ use crate::releases;
 
 /// The consoles that a program for the PC can be for. One more is one more word here, and in the site's and the launcher's lists.
 pub const CONSOLES: [&str; 1] = ["ps5"];
+/// The consoles whose players can be apart from those on a PC. Only ones with nothing for the launcher to download: what is apart isn't
+/// under `crossplay` in its list, where it finds its files.
+pub const APART: [&str; 1] = [SWITCH];
 /// The pictures a tool can have: the site and the launcher draw them.
 pub const ICONS: [&str; 8] = ["tool", "phone", "map", "chart", "controller", "book", "download", "link"];
 /// Where a program can be that comes with the game: what the recomp's package was unpacked into, or the folder with the mod's `mod.json`.
@@ -77,6 +81,9 @@ pub struct Tool {
 #[serde(default)]
 pub struct Said {
     pub crossplay: Vec<Program>,
+    /// Of [`APART`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub apart: Vec<String>,
     pub tools: Vec<Tool>,
 }
 
@@ -85,6 +92,7 @@ pub struct Said {
 #[serde(default, deny_unknown_fields)]
 pub struct Change {
     pub crossplay: Option<Vec<Program>>,
+    pub apart: Option<Vec<String>>,
     pub tools: Option<Vec<Tool>>,
 }
 
@@ -312,6 +320,14 @@ impl Registry {
                 }
                 said.crossplay = programs;
             }
+            if let Some(mut apart) = change.apart {
+                apart.sort();
+                apart.dedup();
+                if !apart.iter().all(|p| APART.contains(&p.as_str())) {
+                    return invalid(format!("the consoles whose players can be apart from the others: {}", APART.join(", ")));
+                }
+                said.apart = apart;
+            }
             if let Some(tools) = change.tools {
                 if tools.len() > MAX_TOOLS {
                     return invalid(format!("an app has at most {MAX_TOOLS} tools"));
@@ -338,6 +354,9 @@ impl Registry {
                 let all: Vec<String> = said.crossplay.iter().map(|p| format!("{}: {}", p.platform, told(&p.windows, &p.linux))).collect();
                 note(tx, &app, by, "crossplay programs named", &or_none(all), now)?;
             }
+            if said.apart != was.apart {
+                note(tx, &app, by, "players apart named", &or_none(said.apart.clone()), now)?;
+            }
             if said.tools != was.tools {
                 note(tx, &app, by, "tools named", &or_none(said.tools.iter().map(Tool::told).collect()), now)?;
             }
@@ -355,11 +374,16 @@ impl Registry {
             // One that can't be read, as after a newer version of this program, takes no other off the list.
             let said = if self.trusted(app) { of(&db, &app.id).unwrap_or_default() } else { Said::default() };
             let repo = releases::of(&db, &app.id)?.map(|s| s.repo).unwrap_or_default();
-            let mut crossplay: Vec<Value> = if on_switch.contains(&app.id) { vec![json!({"platform": SWITCH})] } else { vec![] };
+            // Launchers call all that is under `crossplay` cross-play, so who plays apart has a place of its own.
+            let (apart, mut crossplay): (Vec<Value>, Vec<Value>) = on_switch.get(&app.id).map(|_| json!({"platform": SWITCH})).into_iter().partition(|_| app.apart.iter().any(|p| p == SWITCH));
             crossplay.extend(said.crossplay.iter().filter(|_| !repo.is_empty()).map(|p| json!({"platform": p.platform, "files": files(&p.windows, &p.linux, &repo)})));
             let tools: Vec<Value> = said.tools.iter().filter_map(|t| t.listed(&repo)).collect();
-            if !crossplay.is_empty() || !tools.is_empty() {
-                out.push(json!({"app": app.id, "crossplay": crossplay, "tools": tools}));
+            if !crossplay.is_empty() || !apart.is_empty() || !tools.is_empty() {
+                let mut entry = json!({"app": app.id, "crossplay": crossplay, "tools": tools});
+                if !apart.is_empty() {
+                    entry["apart"] = json!(apart);
+                }
+                out.push(entry);
             }
         }
         Ok(out)
@@ -371,6 +395,11 @@ pub(crate) fn platforms(patches: Option<String>, more: Option<String>) -> Vec<St
     let mut all: Vec<String> = [patches, more].iter().flatten().flat_map(|s| s.split(',')).filter(|p| !p.is_empty()).map(String::from).collect();
     all.sort();
     all
+}
+
+/// The consoles whose players are apart, of what an app's developer said, if that can be read.
+pub(crate) fn apart(said: Option<String>) -> Vec<String> {
+    said.and_then(|s| serde_json::from_str::<Said>(&s).ok()).unwrap_or_default().apart
 }
 
 #[cfg(test)]
@@ -397,7 +426,7 @@ mod tests {
     }
 
     fn ps5(windows: &str, linux: &str) -> Change {
-        Change { crossplay: Some(vec![Program { platform: "ps5".into(), windows: windows.into(), linux: linux.into() }]), tools: None }
+        Change { crossplay: Some(vec![Program { platform: "ps5".into(), windows: windows.into(), linux: linux.into() }]), ..Change::default() }
     }
 
     fn tool_of(name: &str, file: &str, url: &str) -> Tool {
@@ -409,7 +438,7 @@ mod tests {
     }
 
     fn tools(all: &[Tool]) -> Change {
-        Change { crossplay: None, tools: Some(all.to_vec()) }
+        Change { tools: Some(all.to_vec()), ..Change::default() }
     }
 
     impl T {
