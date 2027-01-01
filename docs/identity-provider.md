@@ -431,7 +431,7 @@ a directory knows its official servers: `{"publicKey", "shared": true}` for a se
 approved also the name, description, picture, developer and whether they are verified, records server, source links, the names and addresses of such known servers,
 `authors` (`[{"name", "link"}]`, the developer if they named nobody), a game's `form` and `steamgriddb`,
 and `platforms`, where players can get something of it: `pc` ("Files for the PC"), `switch` ("Crossplay with a console") and `ps5` (the program in "Programs for a console, and tools"; tools give no platform).
-`apart` names those of them whose players only meet each other, never those on a PC.
+`apart` names the consoles whose players only meet each other, never those on a PC, whether there is something for them yet or not.
 `GET /identity/v1/apps/<id>/image` is the picture.
 
 **What the site may do** is under `/identity/v1/site/*` (`identity::site` lists the calls), with a token of its own
